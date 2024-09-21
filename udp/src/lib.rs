@@ -1,14 +1,34 @@
-pub fn add(left: usize, right: usize) -> usize {
-    left + right
+use std::io::Error;
+use std::net::{SocketAddr, UdpSocket};
+
+pub struct Sock {
+    s: UdpSocket,
+    remote_addr: SocketAddr,
+    local_addr: SocketAddr,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl Sock {
+    pub fn new(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
+        let s: UdpSocket = UdpSocket::bind(local_addr)?;
+        Ok(Sock {
+            s,
+            remote_addr,
+            local_addr,
+        })
+    }
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+    pub fn send(&self, message: &[u8]) -> Result<usize, Error> {
+        self.s.send_to(message, self.remote_addr)
+    }
+
+    pub fn receive(&self, buffer: &mut [u8]) -> Result<(usize, SocketAddr), Error> {
+        self.s.recv_from(buffer)
+    }
+
+    pub fn local(&self) -> SocketAddr {
+        self.local_addr
+    }
+    pub fn remote(&self) -> SocketAddr {
+        self.remote_addr
     }
 }
