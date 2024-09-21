@@ -4,7 +4,6 @@ use dtls::Sock;
 #[cfg(not(feature = "dtls"))]
 use udp::Sock;
 
-/// Debug, dev, manual test main (default)
 fn main() {
     let sender_addr = "127.0.0.1:4820".parse().unwrap();
     let receiver_addr = "127.0.0.1:4821".parse().unwrap();
@@ -23,4 +22,14 @@ fn main() {
             Err(_) => todo!(),
         }
     }
+
+    let buff = &mut [0u8; 1500];
+    let len = match sender.receive(buff) {
+        Ok(r) => r,
+        Err(e) => panic!("Receive failed! {e}"),
+    };
+    println!(
+        "Received {:?} of {len} bytes",
+        String::from_utf8(buff.to_vec()[..len].to_vec()).unwrap()
+    );
 }
