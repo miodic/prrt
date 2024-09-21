@@ -1,0 +1,23 @@
+[package]
+name = "prrt_core"
+version = "0.1.0"
+edition = "2021"
+default-run = "main"
+
+
+[[bin]]
+name = "main"
+path = "src/main.rs"
+
+[[bin]]
+name = "sender"
+path = "src/sender.rs"
+
+[[bin]]
+name = "receiver"
+path = "src/receiver.rs"
+
+
+[dependencies]
+udp = { path = "../udp" }
+
