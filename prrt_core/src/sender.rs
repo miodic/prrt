@@ -1,3 +1,7 @@
+#[cfg(feature = "dtls")]
+use dtls::Sock;
+
+#[cfg(not(feature = "dtls"))]
 use udp::Sock;
 
 /// Debug, dev, manual test main (default)
@@ -8,7 +12,7 @@ fn main() {
     let message = "Hello World!";
     let packets = 100;
 
-    let sender = match Sock::new(sender_addr, receiver_addr) {
+    let mut sender = match Sock::new_sender(sender_addr, receiver_addr) {
         Ok(s) => s,
         Err(e) => panic!("Failed to create socket: {e}"),
     };

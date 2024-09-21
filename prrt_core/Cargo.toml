@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 default-run = "main"
 
-
 [[bin]]
 name = "main"
 path = "src/main.rs"
@@ -17,7 +16,11 @@ path = "src/sender.rs"
 name = "receiver"
 path = "src/receiver.rs"
 
-
 [dependencies]
-udp = { path = "../udp" }
+udp = { path = "../udp", optional = true }
+dtls = { path = "../dtls", optional = true }
 
+[features]
+default = ["udp"]
+udp = ["dep:udp",]
+dtls = ["dep:dtls"]

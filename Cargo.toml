@@ -2,5 +2,13 @@
 resolver = "2"
 members= [
     "prrt_core",
-    "udp"
+    "udp",
+    "dtls",
 ]
+
+
+[profile.opt]
+inherits = "release"
+lto = "fat"
+opt-level = 3
+codegen-units = 1
