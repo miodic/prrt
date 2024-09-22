@@ -56,6 +56,7 @@ impl Sock {
             Ok(s) => s,
             Err(e) => panic!("{:?}", e),
         };
+        println!("Hello dtls recv Sock");
         Ok(Sock { ssl_stream })
     }
 
@@ -69,7 +70,7 @@ impl Sock {
                 Ok(s) => s,
                 Err(e) => panic!("{:?}", e),
             };
-
+        println!("Hello dtls send Sock");
         Ok(Sock { ssl_stream })
     }
 

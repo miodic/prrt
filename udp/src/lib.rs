@@ -4,8 +4,6 @@ use std::net::{SocketAddr, UdpSocket};
 #[derive(Debug)]
 pub struct Sock {
     s: UdpSocket,
-    remote_addr: SocketAddr,
-    local_addr: SocketAddr,
 }
 
 impl Sock {
@@ -13,17 +11,15 @@ impl Sock {
         let s: UdpSocket = UdpSocket::bind(local_addr)?;
         s.connect(remote_addr)?;
 
-        Ok(Sock {
-            s,
-            remote_addr,
-            local_addr,
-        })
+        Ok(Sock { s })
     }
 
     pub fn new_receiver(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
+        println!("Hello udp recv Sock");
         Self::new(local_addr, remote_addr)
     }
     pub fn new_sender(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
+        println!("Hello udp send Sock");
         Self::new(local_addr, remote_addr)
     }
 
@@ -33,13 +29,6 @@ impl Sock {
 
     pub fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
         self.s.recv(buffer)
-    }
-
-    pub fn local(&self) -> SocketAddr {
-        self.local_addr
-    }
-    pub fn remote(&self) -> SocketAddr {
-        self.remote_addr
     }
 }
 

@@ -1,5 +1,5 @@
 [package]
-name = "prrt_core"
+name = "prrt-bin"
 version = "0.1.0"
 edition = "2021"
 default-run = "main"
@@ -16,11 +16,17 @@ path = "src/sender.rs"
 name = "receiver"
 path = "src/receiver.rs"
 
+
 [dependencies]
+prrt = { path = "../prrt", default-features = false, optional = true  }
 udp = { path = "../udp", optional = true }
 dtls = { path = "../dtls", optional = true }
 
 [features]
-default = ["udp"]
-udp = ["dep:udp",]
+default = ["prrt-udp"]
+prrt-udp = ["prrt/udp"]
+prrt-dtls = ["prrt/dtls"]
+#prrt-webrct = [prrt/webrct]
+udp = ["dep:udp"]
 dtls = ["dep:dtls"]
+#webrct = ["webrct"]

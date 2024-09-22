@@ -112,10 +112,19 @@ dependencies = [
 ]
 
 [[package]]
-name = "prrt_core"
+name = "prrt"
 version = "0.1.0"
 dependencies = [
  "dtls",
+ "udp",
+]
+
+[[package]]
+name = "prrt-bin"
+version = "0.1.0"
+dependencies = [
+ "dtls",
+ "prrt",
  "udp",
 ]
 

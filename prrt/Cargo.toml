@@ -1,0 +1,14 @@
+[package]
+name = "prrt"
+version = "0.1.0"
+edition = "2021"
+
+
+[dependencies]
+udp = { path = "../udp", optional = true }
+dtls = { path = "../dtls", optional = true }
+
+[features]
+default = ["udp"]
+udp = ["dep:udp"]
+dtls = ["dep:dtls"]
