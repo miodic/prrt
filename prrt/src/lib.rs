@@ -1,11 +1,22 @@
 use std::{io::Error, net::SocketAddr};
 
+#[cfg(all(
+    not(feature = "dtls"),
+    not(feature = "quic"),
+    not(feature = "webtransport")
+))]
+use udp::Sock as UnderlyingSock;
+
 #[cfg(feature = "dtls")]
 use dtls::Sock as UnderlyingSock;
 
-#[cfg(not(feature = "dtls"))]
-use udp::Sock as UnderlyingSock;
+#[cfg(feature = "quic")]
+use quic::Sock as UnderlyingSock;
 
+#[cfg(feature = "webtransport")]
+use webtransport::Sock as UnderlyingSock;
+
+#[derive(Debug)]
 pub struct Sock {
     s: UnderlyingSock,
 }

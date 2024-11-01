@@ -12,9 +12,9 @@ use openssl::{
 use udp::Sock as UdpSock;
 
 /// The certificate which the server will provide.
-static SERVER_CERT: &'static [u8] = include_bytes!("../server-cert.pem");
+static SERVER_CERT: &'static [u8] = include_bytes!("server-cert.pem");
 /// The private key used by the server.
-static SERVER_KEY: &'static [u8] = include_bytes!("../server-key.pem");
+static SERVER_KEY: &'static [u8] = include_bytes!("server-key.pem");
 
 pub struct Sock {
     ssl_stream: SslStream<UdpSock>,

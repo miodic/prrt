@@ -4,7 +4,8 @@ members= [
     "prrt-bin",
     "prrt",
     "udp",
-    "dtls",
+    "dtls", 
+    "quic", "webtransport",
 ]
 
 
