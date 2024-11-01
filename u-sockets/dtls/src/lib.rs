@@ -16,6 +16,7 @@ static SERVER_CERT: &'static [u8] = include_bytes!("server-cert.pem");
 /// The private key used by the server.
 static SERVER_KEY: &'static [u8] = include_bytes!("server-key.pem");
 
+#[derive(Debug)]
 pub struct Sock {
     ssl_stream: SslStream<UdpSock>,
 }
