@@ -1,2 +1,5 @@
 [build]
-rustflags = ["-C", "target-cpu=native", "-C", "inline-threshold=275"]
+rustflags = ["-C", "target-cpu=native", "-C", "inline-threshold=275","--cfg=web_sys_unstable_apis"]
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-cpu=generic", "--cfg=web_sys_unstable_apis"]

@@ -7,8 +7,12 @@ edition = "2021"
 [dependencies]
 udp = { path = "../udp", optional = true }
 dtls = { path = "../dtls", optional = true }
+quic = { path = "../quic", optional = true }
+webtransport = {path = "../webtransport", optional = true }
 
 [features]
 default = ["udp"]
 udp = ["dep:udp"]
 dtls = ["dep:dtls"]
+quic = ["dep:quic"]
+webtransport = ["dep:webtransport"]

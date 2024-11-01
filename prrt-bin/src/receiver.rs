@@ -1,6 +1,6 @@
 #[cfg(all(
-    any(feature = "prrt-udp", feature = "prrt-dtls"),
-    not(any(feature = "udp", feature = "dtls"))
+    any(feature = "prrt-udp", feature = "prrt-dtls", feature = "prrt-quic"),
+    not(any(feature = "udp", feature = "dtls", feature = "quic"))
 ))]
 use prrt::Sock;
 
@@ -9,6 +9,10 @@ use udp::Sock;
 
 #[cfg(feature = "dtls")]
 use dtls::Sock;
+
+#[cfg(feature = "quic")]
+use quic::Sock;
+
 fn main() {
     let sender_addr = "127.0.0.1:4820".parse().unwrap();
     let receiver_addr = "127.0.0.1:4821".parse().unwrap();
