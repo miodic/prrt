@@ -35,11 +35,11 @@ required-features = ["prrt-webtransport"]
 [dependencies]
 # Native
 prrt = { path = "../prrt", default-features = false, optional = true  }
-udp = { path = "../udp", optional = true }
-dtls = { path = "../dtls", optional = true }
-quic = { path = "../quic", optional = true }
+udp = { path = "../u-sockets/udp", optional = true }
+dtls = { path = "../u-sockets/dtls", optional = true }
+quic = { path = "../u-sockets/quic", optional = true }
 # Browser + Webserver
-webtransport = {path = "../webtransport", optional = true }
+webtransport = {path = "../u-sockets/webtransport", optional = true }
 # Browser
 wasm-bindgen = {version = "0.2.93", optional = true }
 # Webserver

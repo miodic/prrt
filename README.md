@@ -22,15 +22,19 @@ Underlying socket features are mutually exclusive. Currently there are six:
     - prrt running on top of quic
 
 ```bash
+# Run the main.rs
+cargo run --bin main --release --no-default-features --features=prrt-udp
+```
+
+```bash
 # Normal release build, uses native cpu optimizations
 cargo build --release #  prrt-udp is the default feature
-cargo build --release --features=udp
-cargo build --release --features=dtls
-cargo build --release --features=quic
-cargo build --release --features=prrt-udp
-cargo build --release --features=prrt-dtls
-cargo build --release --features=prrt-quic
-
+cargo build --release --no-default-features --features=udp
+cargo build --release --no-default-features --features=dtls
+cargo build --release --no-default-features --features=quic
+cargo build --release --no-default-features --features=prrt-udp
+cargo build --release --no-default-features --features=prrt-dtls
+cargo build --release --no-default-features --features=prrt-quic
 ```
 
 ```bash

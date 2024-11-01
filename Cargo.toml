@@ -3,9 +3,9 @@ resolver = "2"
 members= [
     "prrt-bin",
     "prrt",
-    "udp",
-    "dtls", 
-    "quic", "webtransport",
+    "u-sockets/udp",
+    "u-sockets/dtls", 
+    "u-sockets/quic", "u-sockets/webtransport",
 ]
 
 
