@@ -22,8 +22,8 @@ Underlying socket features are mutually exclusive. Currently there are six:
     - prrt running on top of quic
 
 ```bash
-# Run the main.rs
-cargo run --bin main --release --no-default-features --features=prrt-udp
+# Run the main.rs, requires sudo due to `tc` commands.
+cargo build --bin main --release --no-default-features --features=prrt-dtls; sudo ./target/release/main
 ```
 
 ```bash

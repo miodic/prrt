@@ -38,6 +38,8 @@ prrt = { path = "../prrt", default-features = false, optional = true  }
 udp = { path = "../u-sockets/udp", optional = true }
 dtls = { path = "../u-sockets/dtls", optional = true }
 quic = { path = "../u-sockets/quic", optional = true }
+lltc = { path = "../lltc"}
+
 # Browser + Webserver
 webtransport = {path = "../u-sockets/webtransport", optional = true }
 # Browser
@@ -58,7 +60,6 @@ quic = ["dep:quic", "native"]
 prrt-udp = ["prrt/udp", "native"]
 prrt-dtls = ["prrt/dtls", "native"]
 prrt-quic = ["prrt/quic", "native"]
-
 
 # Web related stuff
 prrt-webtransport = ["prrt/webtransport", "dep:wasm-bindgen"]
