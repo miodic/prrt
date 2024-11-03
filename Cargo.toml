@@ -5,7 +5,7 @@ members= [
     "prrt",
     "u-sockets/udp",
     "u-sockets/dtls", 
-    "u-sockets/quic", "u-sockets/webtransport",
+    "u-sockets/quic", "u-sockets/webtransport", "lltc",
 ]
 
 
