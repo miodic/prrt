@@ -23,11 +23,11 @@ impl Sock {
         Self::new(local_addr, remote_addr)
     }
 
-    pub fn send(&mut self, message: &[u8]) -> Result<usize, Error> {
+    pub fn send(&self, message: &[u8]) -> Result<usize, Error> {
         self.s.send(message)
     }
 
-    pub fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+    pub fn receive(&self, buffer: &mut [u8]) -> Result<usize, Error> {
         self.s.recv(buffer)
     }
 }

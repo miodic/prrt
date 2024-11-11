@@ -40,8 +40,8 @@ fn main() {
 
     let _receiver_thread = thread::spawn(move || {
         // Create receiver socket in new thread
-        let mut receiver = Sock::new_receiver(receiver_addr, sender_addr)
-            .expect("Failed to create receiver socket!");
+
+        let mut socket = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
 
         // Wait for the sender to exist
         barrier_clone.wait();
@@ -50,7 +50,7 @@ fn main() {
         let buff = &mut [0u8; 1500];
         let mut received = 0;
         loop {
-            let len = receiver.receive(buff).expect("Failed to receive message!");
+            let len = socket.receive(buff).expect("Failed to receive message!");
             println!(
                 "Received {received}: {:?} of {len} bytes",
                 String::from_utf8(buff.to_vec()[..len].to_vec()).unwrap()
@@ -66,20 +66,21 @@ fn main() {
     let mut sender =
         Sock::new_sender(sender_addr, receiver_addr).expect("Failed to create sender socket!");
 
+    let mut flow = sender.create_flow(1e-9, Duration::from_millis(100));
+
     // Wait for the receiver to exist
     barrier.wait();
 
     // Now we manipulate the channel
-    tc_scheduler.apply_next().unwrap();
+    //tc_scheduler.apply_next().unwrap();
 
     // Send message
     for i in 0..messages {
         if i == messages / 2 {
             // apply new configuration at halfway point.
-            tc_scheduler.apply_next().unwrap();
+            //tc_scheduler.apply_next().unwrap();
         }
-        sender
-            .send(message.as_bytes())
+        flow.send(message.as_bytes())
             .expect("Failed to Send message!");
         println!("Send     {i}: {:?} of {} bytes", message, message.len());
 
