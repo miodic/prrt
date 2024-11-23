@@ -1,4 +1,5 @@
 mod util;
+
 use util::*;
 
 #[inline(always)]
@@ -16,6 +17,23 @@ pub fn gf16_add(a: u16, b: u16) -> u16 {
 #[inline(always)]
 pub fn gf16_sub(a: u16, b: u16) -> u16 {
     a ^ b
+}
+
+#[inline(always)]
+pub fn gf8_exp(j: u8) -> u8 {
+    GF8_EXP_TABLE[j as usize]
+}
+#[inline(always)]
+pub fn gf8_log(a: u8) -> u8 {
+    GF8_LOG_TABLE[a as usize]
+}
+#[inline(always)]
+pub fn gf16_exp(a: u16) -> u16 {
+    GF16_EXP_TABLE[a as usize]
+}
+#[inline(always)]
+pub fn gf16_log(a: u16) -> u16 {
+    GF16_LOG_TABLE[a as usize]
 }
 
 /// Table based multiplication of GF(2^8) field values
@@ -38,6 +56,7 @@ pub const fn gf16_mul(a: u16, b: u16) -> u16 {
 /// b should not be 0
 #[inline(always)]
 pub fn gf8_div(a: u8, b: u8) -> u8 {
+    debug_assert_ne!(b, 0);
     GF8_DIV_TABLE[a as usize][b as usize]
 }
 

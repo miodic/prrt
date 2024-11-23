@@ -25,7 +25,7 @@ const fn generate_exp_table_u8() -> [u8; 256] {
 
         i += 1;
     }
-
+    res[255] = 1;
     res
 }
 

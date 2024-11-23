@@ -255,6 +255,8 @@ impl DataRateModel for SourceDataRateModel {
         self.last_cleanup = now;
 
         // remove expired packets.
+        // Maybe optimize by not iteratig but cutting out a subtree
+        //  This opt. is good if |reads| << |writes| TODO: figure out if this is the case.
         while let Some(entry) = self.packets.first_entry() {
             if &now >= entry.key() {
                 self.current_total_bitrate -= entry.remove().rate;
