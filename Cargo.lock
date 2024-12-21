@@ -1820,6 +1820,7 @@ name = "prrt"
 version = "0.1.0"
 dependencies = [
  "dtls",
+ "gf_block_coder",
  "quic",
  "udp",
  "webtransport",

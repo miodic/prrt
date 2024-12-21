@@ -5,10 +5,12 @@ edition = "2021"
 
 
 [dependencies]
+gf_block_coder = {path = "../coding/gf_block_coder"}
 udp = { path = "../u-sockets/udp", optional = true }
 dtls = { path = "../u-sockets/dtls", optional = true }
 quic = { path = "../u-sockets/quic", optional = true }
 webtransport = {path = "../u-sockets/webtransport", optional = true }
+
 
 [features]
 default = ["udp"]

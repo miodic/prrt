@@ -37,7 +37,7 @@ fn main() {
     }
 
     let message = "done";
-    match receiver.send(message.as_bytes()) {
+    match receiver.send(message.as_bytes().to_vec()) {
         Ok(_) => println!("Send: {message}",),
         Err(_) => todo!(),
     }

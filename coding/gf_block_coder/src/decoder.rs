@@ -5,7 +5,7 @@ use gf::{gf8_div, gf8_mul};
 use crate::matrix::gf8_cauchy_col;
 
 #[derive(Debug)]
-pub struct Decoder {
+pub struct BlockDecoder {
     k: usize,
     packets: Vec<Vec<u8>>,
     open_cols: BTreeSet<usize>,
@@ -13,7 +13,7 @@ pub struct Decoder {
     column_id_set: HashSet<usize>,
 }
 
-impl Decoder {
+impl BlockDecoder {
     pub fn new(k: usize) -> Self {
         debug_assert_ne!(k, 0);
         let packets: Vec<Vec<u8>> = vec![Vec::with_capacity(0); k];
@@ -27,7 +27,7 @@ impl Decoder {
     }
 
     #[inline]
-    fn filled(&self) -> bool {
+    pub fn filled(&self) -> bool {
         self.open_cols.len() == 0
     }
 

@@ -3,17 +3,32 @@ use gf::gf8_mul;
 use crate::matrix::gf8_cauchy_col;
 
 #[derive(Debug)]
-pub struct Encoder {
+pub struct BlockEncoder {
     packets: Vec<Vec<u8>>,
-    max_len: usize,
+    pub max_len: usize,
+    base_sequence_number: u32,
 }
 
-impl Encoder {
-    /// Creates a new encoder.
-    pub fn new() -> Self {
+impl Default for BlockEncoder {
+    fn default() -> Self {
         Self {
             packets: vec![],
             max_len: 0,
+            base_sequence_number: 0,
+        }
+    }
+}
+
+impl BlockEncoder {
+    pub fn len(&self) -> usize {
+        self.packets.len()
+    }
+
+    /// Creates a new encoder.
+    pub fn new(base_sequence_number: u32) -> Self {
+        Self {
+            base_sequence_number,
+            ..Default::default()
         }
     }
 
@@ -48,5 +63,9 @@ impl Encoder {
         }
 
         return parity;
+    }
+
+    pub fn base_seq(&self) -> u32 {
+        self.base_sequence_number
     }
 }

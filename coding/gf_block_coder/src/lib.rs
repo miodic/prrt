@@ -29,7 +29,7 @@ mod tests {
 
                 let erasures = erasure_positions.count_ones();
                 for k in 1..=n - erasures {
-                    let mut encoder = encoder::Encoder::new();
+                    let mut encoder = encoder::BlockEncoder::new(0);
 
                     let mut src: Vec<Vec<u8>> = vec![];
                     for _ in 0..k {
@@ -48,7 +48,7 @@ mod tests {
 
                         enumerated_src.shuffle(&mut rng);
 
-                        let mut decoder = decoder::Decoder::new(k as usize);
+                        let mut decoder = decoder::BlockDecoder::new(k as usize);
                         for bit in 0..n {
                             if (erasure_positions & (1 << bit)) == 0 {
                                 decoder.insert(
@@ -95,7 +95,7 @@ mod tests {
                 (0..5).into_par_iter().for_each(|_| {
                     let mut rng: rand::prelude::ThreadRng = thread_rng();
 
-                    let mut encoder = encoder::Encoder::new();
+                    let mut encoder = encoder::BlockEncoder::new(0);
 
                     let mut src: Vec<Vec<u8>> = vec![];
                     for _ in 0..k {
@@ -121,7 +121,7 @@ mod tests {
                         src.clone().into_iter().enumerate().collect();
                     enumerated_src.append(&mut enumerated_shards);
 
-                    let mut decoder = decoder::Decoder::new(k as usize);
+                    let mut decoder = decoder::BlockDecoder::new(k as usize);
                     for i in 0..k {
                         decoder.insert(enumerated_src[k + i].0, enumerated_src[k + i].1.clone());
                     }
@@ -162,7 +162,7 @@ mod tests {
             (0..255 - k).into_par_iter().for_each(|p| {
                 let mut rng: rand::prelude::ThreadRng = thread_rng();
                 for _ in 0..10 {
-                    let mut encoder = encoder::Encoder::new();
+                    let mut encoder = encoder::BlockEncoder::new(0);
 
                     let mut src: Vec<Vec<u8>> = vec![];
                     for _ in 0..k {
@@ -189,7 +189,7 @@ mod tests {
                     enumerated_src.append(&mut enumerated_shards);
 
                     enumerated_src.shuffle(&mut rng);
-                    let mut decoder = decoder::Decoder::new(k as usize);
+                    let mut decoder = decoder::BlockDecoder::new(k as usize);
                     for i in 0..k {
                         decoder.insert(enumerated_src[i].0, enumerated_src[i].1.clone());
                     }

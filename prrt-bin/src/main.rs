@@ -27,21 +27,21 @@ fn main() {
     let sender_addr = "127.0.0.1:4820".parse().unwrap();
     let receiver_addr = "127.0.0.1:4821".parse().unwrap();
     let message = "Hello World!";
-    let messages = 30;
+    let messages = 100;
 
-    let sender_bitrate = message.len() * 10; // 10 messages per second
+    let sender_bitrate = message.len() * 20; // 20 messages per second
     let inter_packet_delay =
         Duration::from_nanos(((message.len() as f64 / sender_bitrate as f64) * 1e9) as u64);
     let mut tc_scheduler = create_tc_scheduler();
 
-    // Define barrier for thread syncronization
+    // Define barrier for thread synchronization
     let barrier = Arc::new(Barrier::new(2)); // Create a barrier for 2
     let barrier_clone = Arc::clone(&barrier);
 
     let _receiver_thread = thread::spawn(move || {
         // Create receiver socket in new thread
 
-        let mut socket = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
+        let socket = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
 
         // Wait for the sender to exist
         barrier_clone.wait();
@@ -50,7 +50,7 @@ fn main() {
         let buff = &mut [0u8; 1500];
         let mut received = 0;
         loop {
-            let len = socket.receive(buff).expect("Failed to receive message!");
+            let len: usize = socket.receive(buff).expect("Failed to receive message!");
             println!(
                 "Received {received}: {:?} of {len} bytes",
                 String::from_utf8(buff.to_vec()[..len].to_vec()).unwrap()
@@ -58,21 +58,17 @@ fn main() {
             buff.fill(0);
             received += 1;
         }
-
-        // Print the received message
     });
 
     // Create sender socket in main thread
-    let mut sender =
-        Sock::new_sender(sender_addr, receiver_addr).expect("Failed to create sender socket!");
-
-    let mut flow = sender.create_flow(1e-9, Duration::from_millis(100));
+    let sender = Sock::new_sender(sender_addr, receiver_addr, 1e-9, Duration::from_millis(100))
+        .expect("Failed to create sender socket!");
 
     // Wait for the receiver to exist
     barrier.wait();
 
     // Now we manipulate the channel
-    //tc_scheduler.apply_next().unwrap();
+    tc_scheduler.apply_next().unwrap();
 
     // Send message
     for i in 0..messages {
@@ -80,7 +76,8 @@ fn main() {
             // apply new configuration at halfway point.
             //tc_scheduler.apply_next().unwrap();
         }
-        flow.send(message.as_bytes())
+        sender
+            .send(message.as_bytes().to_vec())
             .expect("Failed to Send message!");
         println!("Send     {i}: {:?} of {} bytes", message, message.len());
 
@@ -91,6 +88,7 @@ fn main() {
     sleep(Duration::from_millis(250));
     // Teardown, we abandon the receiver thread, drop tc_scheduler to revert tc config on system.
     drop(tc_scheduler);
+    sender.close();
     exit(0);
     //receiver_thread.join().unwrap();
 }
@@ -102,7 +100,7 @@ fn create_tc_scheduler() -> NetworkConfigurationScheduler {
     let config1 = NetworkConfig {
         device: "lo".to_string(),
         delay: DelayConfig {
-            time: Duration::from_millis(100),
+            time: Duration::from_millis(55),
             ..Default::default()
         },
         loss: LossConfig {

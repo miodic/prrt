@@ -24,6 +24,7 @@ Underlying socket features are mutually exclusive. Currently there are six:
 ```bash
 # Run the main.rs, requires sudo due to `tc` commands.
 cargo build --bin main --release --no-default-features --features=prrt-dtls; sudo ./target/release/main
+cargo build --bin main --release --no-default-features --features=prrt-udp; time sudo ./target/release/main
 ```
 
 ```bash
