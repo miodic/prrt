@@ -1,15 +1,45 @@
+mod feedback;
+mod redundancy;
+mod source;
+
+mod timestamp;
+
+
 use std::{
     ops::{Index, IndexMut},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const SOURCE_PACKET_HEADER_SIZE: usize = 9;
 const PARITY_PACKET_HEADER_SIZE: usize = 11;
 pub const MTU: usize = 1500;
 
-pub const PACKET_TYPE_FEEDBACK: u8 = 0;
-pub const PACKET_TYPE_SOURCE: u8 = 1;
-pub const PACKET_TYPE_REDUNDANCY: u8 = 3;
+
+
+
+/// PacketType defines the different types of packets in PRRT.
+/// There should be at most 4 types, as this should serialize to 2 bits.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum PacketType {
+    Feedback = 0,
+    Source = 1,
+    Redundancy = 3,
+}
+
+impl PacketType {
+    pub const fn from_u8(pt: u8) -> Result<Self, ()> {
+        match pt {
+            0 => Ok(Self::Feedback),
+            1 => Ok(Self::Source),
+            3 => Ok(Self::Redundancy),
+            _ => Err(())
+        }
+    }
+}
+
+
+
 
 #[non_exhaustive]
 pub enum Packet {

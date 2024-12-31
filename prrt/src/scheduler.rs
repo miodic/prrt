@@ -85,7 +85,10 @@ impl Scheduler {
                             self.target_plr = plr;
                         },
                         SchedulerMessage::Buffer(p) => {
-                            // This clones p and reserves header space.
+                        // This clones p and reserves header space.
+                        let sp = SourcePacket::new(&p, self.sequence_number);
+                        println!("seq1={}, seq2={}", sp.sequence_number(), self.sequence_number);
+
                         let source_packet = DataPacket::SourcePacket(SourcePacket::new(&p, self.sequence_number));
                         self.sequence_number = self.sequence_number.wrapping_add(1);
                         self.sender_tx.send(source_packet).unwrap_or_else(|e| {
