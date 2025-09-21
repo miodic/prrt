@@ -4,6 +4,8 @@ use gf::{gf8_div, gf8_mul};
 
 use crate::matrix::gf8_cauchy_col;
 
+//use crate::matrix::SystematicVandermondeMatrix;
+
 #[derive(Debug)]
 pub struct BlockDecoder {
     k: usize,
@@ -28,7 +30,7 @@ impl BlockDecoder {
 
     #[inline]
     pub fn filled(&self) -> bool {
-        self.open_cols.len() == 0
+        self.open_cols.is_empty()
     }
 
     /// insert a new packet into the decoder.  
@@ -52,7 +54,7 @@ impl BlockDecoder {
             // insert a packet.
             if position < self.k {
                 // insert a systematic packet, `position` < self.k
-                if self.packets[position].len() != 0 {
+                if !self.packets[position].is_empty() {
                     // packet position is occupied
                     // it can only be occupied with a non-systematic packet
                     // move the packet to first open position
@@ -74,7 +76,7 @@ impl BlockDecoder {
             }
         }
 
-        return self.filled();
+        self.filled()
     }
 
     /// Decode should only be called when insert returned true.
@@ -87,6 +89,8 @@ impl BlockDecoder {
         }
 
         // compute decoder matrix
+        //let sys_vdm_m = SystematicVandermondeMatrix::new(self.k, self.n).unwrap();
+
         let mut decoder_matrix: Vec<Vec<u8>> = Vec::with_capacity(self.k);
         let mut inverted_matrix = vec![vec![0u8; self.k]; self.k];
         for c in 0..self.k {
@@ -98,6 +102,7 @@ impl BlockDecoder {
             } else {
                 // non-systematic,
                 decoder_matrix.push(gf8_cauchy_col((col_id - self.k) as u8, self.k as u8));
+                //decoder_matrix.push(sys_vdm_m.get_col(col_id).unwrap());
             }
             // init inverted matrix as identity
             inverted_matrix[c][c] = 1;
@@ -141,6 +146,7 @@ impl BlockDecoder {
             }
         }
 
+        #[allow(clippy::needless_range_loop)]
         if cfg!(debug_assertions) {
             for i in 0..self.k {
                 debug_assert_eq!(decoder_matrix[i][i], 1);
@@ -174,9 +180,9 @@ impl BlockDecoder {
             }
         }
         // move systematic packets to `decoded_packets`
-        for i in 0..self.k {
+        for (i, item) in decoded_packets.iter_mut().enumerate().take(self.k) {
             if self.column_ids[i] < self.k {
-                decoded_packets[i] = std::mem::replace(&mut self.packets[i], Vec::with_capacity(0));
+                *item = std::mem::replace(&mut self.packets[i], Vec::with_capacity(0));
             }
         }
         Ok(decoded_packets)

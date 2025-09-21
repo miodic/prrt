@@ -1,9 +1,9 @@
 use criterion::BatchSize;
-use criterion::{criterion_group, criterion_main, Criterion};
+use criterion::{Criterion, criterion_group, criterion_main};
 
 use rand::Rng;
 
-use gf::{self, gf16_div, gf16_mul, gf8_div, gf8_mul};
+use gf::{self, gf8_div, gf8_mul, gf16_div, gf16_mul};
 
 use g2p::g2p;
 
@@ -29,7 +29,7 @@ fn bench_gf8_multiplication(c: &mut Criterion) {
 
     group.bench_function("gf", |b| {
         b.iter_batched(
-            || (rng.gen::<u8>(), rng.gen::<u8>()),
+            || (rng.r#gen::<u8>(), rng.r#gen::<u8>()),
             |(a, b)| gf8_mul(a, b),
             BatchSize::SmallInput,
         )
@@ -37,7 +37,7 @@ fn bench_gf8_multiplication(c: &mut Criterion) {
 
     group.bench_function("g2p", |b| {
         b.iter_batched(
-            || (GF256(rng.gen::<u8>()), GF256(rng.gen::<u8>())),
+            || (GF256(rng.r#gen::<u8>()), GF256(rng.r#gen::<u8>())),
             |(a, b)| gf8_mul_alt(a, b),
             BatchSize::SmallInput,
         )
@@ -52,7 +52,7 @@ fn bench_gf8_division(c: &mut Criterion) {
 
     group.bench_function("gf", |b| {
         b.iter_batched(
-            || (rng.gen::<u8>(), rng.gen_range(1..=u8::MAX)),
+            || (rng.r#gen::<u8>(), rng.gen_range(1..=u8::MAX)),
             |(a, b)| gf8_div(a, b),
             BatchSize::SmallInput,
         )
@@ -60,7 +60,7 @@ fn bench_gf8_division(c: &mut Criterion) {
 
     group.bench_function("g2p", |b| {
         b.iter_batched(
-            || (GF256(rng.gen::<u8>()), GF256(rng.gen_range(1..=u8::MAX))),
+            || (GF256(rng.r#gen::<u8>()), GF256(rng.gen_range(1..=u8::MAX))),
             |(a, b)| gf8_div_alt(a, b),
             BatchSize::SmallInput,
         )
@@ -75,7 +75,7 @@ fn bench_gf16_multiplication(c: &mut Criterion) {
 
     group.bench_function("gf", |b| {
         b.iter_batched(
-            || (rng.gen::<u16>(), rng.gen::<u16>()),
+            || (rng.r#gen::<u16>(), rng.r#gen::<u16>()),
             |(a, b)| gf16_mul(a, b),
             BatchSize::SmallInput,
         )
@@ -83,7 +83,7 @@ fn bench_gf16_multiplication(c: &mut Criterion) {
 
     group.bench_function("g2p", |b| {
         b.iter_batched(
-            || (GF65536(rng.gen::<u16>()), GF65536(rng.gen::<u16>())),
+            || (GF65536(rng.r#gen::<u16>()), GF65536(rng.r#gen::<u16>())),
             |(a, b)| gf16_mul_alt(a, b),
             BatchSize::SmallInput,
         )
@@ -98,7 +98,7 @@ fn bench_gf16_division(c: &mut Criterion) {
 
     group.bench_function("gf", |b| {
         b.iter_batched(
-            || (rng.gen::<u16>(), rng.gen_range(1..=u16::MAX)),
+            || (rng.r#gen::<u16>(), rng.gen_range(1..=u16::MAX)),
             |(a, b)| gf16_div(a, b),
             BatchSize::SmallInput,
         )
@@ -108,7 +108,7 @@ fn bench_gf16_division(c: &mut Criterion) {
         b.iter_batched(
             || {
                 (
-                    GF65536(rng.gen::<u16>()),
+                    GF65536(rng.r#gen::<u16>()),
                     GF65536(rng.gen_range(1..=u16::MAX)),
                 )
             },

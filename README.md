@@ -7,19 +7,24 @@
 
 ## Build options
 
-Underlying socket features are mutually exclusive. Currently there are six:
+Datapath features are mutually exclusive. Currently (8) planned:
 - udp
-    - Simple udp socket
-- dtls
+    - simple udp socket
+- XDP
+    - kernel fast path
+- dtls-udp
     - udp socket wrapped with openssl dtls 1.2
-- quic
-    - unreliable, unordered quic datagram socket
+- dtls-XDP
+    - kernel fast path
 - prrt-udp (DEFAULT)
     - prrt running on top of plain udp
-- prrt-dtls
+- prrt-dtls-udp
     - prrt running on top of dtls-udp
-- prrt-quic
-    - prrt running on top of quic
+- prrt-XDP
+    - prrt running on top of XDP
+- prrt-dtls-XDP
+    - prrt running on top of dtls-XDP
+
 
 ```bash
 # Run the main.rs, requires sudo due to `tc` commands.
@@ -32,10 +37,8 @@ cargo build --bin main --release --no-default-features --features=prrt-udp; time
 cargo build --release #  prrt-udp is the default feature
 cargo build --release --no-default-features --features=udp
 cargo build --release --no-default-features --features=dtls
-cargo build --release --no-default-features --features=quic
 cargo build --release --no-default-features --features=prrt-udp
 cargo build --release --no-default-features --features=prrt-dtls
-cargo build --release --no-default-features --features=prrt-quic
 ```
 
 ```bash
@@ -50,23 +53,29 @@ cargo build --release --features=prrt-dtls
 ./target/release/main
 ```
 
-## WASM
-prrt-bin can run prrt in the browser over QUIC. You can compile the demo like this:
 
-### Requirements
-```bash
-# Add build target, rustup version:
-rustup target add wasm32-unknown-unknown
-# Experimental (TODO: test?)
-#rustup target add wasm64-unknown-unknown
 
-# get wasm-pack
-cargo install wasm-pack
-export PATH="$HOME/.cargo/bin:$PATH" # or add to .bashrc or equivalent
-```
-### Run the Webserver
-```bash
-cd prrt-bin
-wasm-pack build --target web --features=prrt-webtransport --no-default-features
-cargo run --release --bin webserver --features=web-server --no-default-features
-```
+
+
+
+# Alternative Search Ideas
+Optimized receiver search utilizing true loss sequence
+
+sender needs to transfer application constraints + one way delay to receiver.
+
+Receiver maintains true loss sequence
+and uses a magical datastructure to maintain all loss distributions of size 1<=n<=255 
+    (Rolling window approach ~ 255 constant time)
+
+To find a new schedule:
+
+# Maybe compute max n
+for n in 1..=max_n:
+    ld_n = loss_dist[n]
+    (overshoot, k) = find_k_statisfying_app_loss_constraint(ld_n, loss_target)
+    # k is the index of the loss distribution who's cumulative probability is >= loss_target.
+    # Filter out invalid configs
+    # Rank k by overshoot, the smallest overshoot remaining is the optimal k.
+
+# Alternative Model ideas
+use gaussian mixture model, 4+ gaussians, iterative fitting, 2 paramter per gaussian -> weighted sum.

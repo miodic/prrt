@@ -1,56 +1,61 @@
-use std::{
-    collections::VecDeque,
-    sync::{
-        mpsc::{Receiver, Sender},
-        Arc, Condvar, Mutex,
-    },
-    thread::{self, JoinHandle},
-};
+pub(crate) mod block_code;
 
-use gf_block_coder::{self, encoder::BlockEncoder};
+use std::{sync::Arc, thread::JoinHandle};
+
+use rtrb::{Consumer, Producer};
 
 use crate::{
-    packet::{DataPacket, ParityPacket},
-    scheduler::Schedule,
+    constants::DECODER_POLLING_INTERVAL, encoder::block_code::CodeBlock, packet::ParityPacket,
+    threading::spawn_polling_thread, types::Timestamp,
 };
 
 pub struct Encoder {
-    rx: Receiver<(BlockEncoder, Schedule)>,
-    sender_tx: Sender<DataPacket>,
+    encoder_from_sender: Consumer<(u8, Arc<CodeBlock>)>,
+    encoder_to_sender: Producer<(ParityPacket, Option<Timestamp>)>,
 }
-
 impl Encoder {
-    pub fn new(rx: Receiver<(BlockEncoder, Schedule)>, sender_tx: Sender<DataPacket>) -> Self {
-        Self { rx, sender_tx }
+    pub fn new(
+        encoder_from_sender: Consumer<(u8, Arc<CodeBlock>)>,
+        encoder_to_sender: Producer<(ParityPacket, Option<Timestamp>)>,
+    ) -> Self {
+        Self {
+            encoder_from_sender,
+            encoder_to_sender,
+        }
     }
 
-    pub fn run(self) -> JoinHandle<()> {
-        thread::Builder::new()
-            .name(String::from("encoder"))
-            .spawn(move || loop {
-                match self.rx.recv() {
-                    Ok((mut enc, sched)) => {
-                        // TODO: parallelization
-                        // TODO: encode should work on the packet vector directly to avoid a clone.
-                        let shards: Vec<Vec<u8>> = enc.encode((sched.n - sched.k).into());
+    fn send_parity(&mut self, parity_packet: ParityPacket, send_deadline: Option<Timestamp>) {
+        self.encoder_to_sender
+            .push((parity_packet, send_deadline))
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "ERROR ENCODER: encoder_to_sender ring-buffer full, dropped parity shard {e}"
+                );
+            });
+    }
 
-                        for (i, shard) in shards.iter().enumerate() {
-                            // TODO: use NP here?
-                            let _ =
-                                self.sender_tx
-                                    .send(DataPacket::ParityPacket(ParityPacket::new(
-                                        shard,
-                                        i as u8,
-                                        enc.base_seq(),
-                                        sched.k as u8,
-                                    )));
-                        }
+    pub fn run(mut self) -> JoinHandle<()> {
+        spawn_polling_thread("PRRT-encoder", DECODER_POLLING_INTERVAL, move || {
+            // TODO: parallelization
+            // TODO: encode should work on the packet vector directly to avoid a clone.
+            while let Ok((cycle, block)) = self.encoder_from_sender.pop() {
+                if cycle == 0 {
+                    for shard_idx in block.cycle_shard_indices(cycle as usize) {
+                        let parity_packet = block.encode_shard(shard_idx);
+                        self.send_parity(parity_packet, None);
                     }
-                    Err(_) => {
-                        break;
+                } else {
+                    let send_deadline =
+                        block.cycle_start_time + (cycle as u64 * block.cycle_interval_us);
+                    for shard_idx in block.cycle_shard_indices(cycle as usize) {
+                        let parity_packet = block.encode_shard(shard_idx);
+                        self.send_parity(parity_packet, Some(send_deadline));
                     }
                 }
-            })
-            .unwrap()
+            }
+
+            // stop our thread if the sender no longer exists (propagate failure upwards)
+            !self.encoder_from_sender.is_abandoned()
+        })
     }
 }

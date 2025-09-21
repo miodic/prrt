@@ -1,91 +1,38 @@
-use super::PacketType;
+use prrt_packet_header_macro::gen_packet_from;
 
+use crate::{
+    model::channel_loss_average_receiver::PaketLossRate,
+    packet::{PacketHeader, PacketType, Padding},
+    types::{SequenceNumber, Timestamp},
+};
 
-struct FeedbackHeaders {
-    r#type: PacketType,
-    flags: u8,
-
-    // 32 bit sequence number
-    ack_sequence_number: u32,
-    // 32 bit tsecr
-    tsecr: u32,
-    // 32+32 bit SGE model
-    alpha: f32,
-    beta: f32,
-}
-const FEEDBACK_HEADER_LENGTH: usize = 1 + 4 + 4 + 4 + 4;
-
-impl FeedbackHeaders {
-    fn write_into(&self, bytes: &mut[u8]) {
-        // Byte 0
-        bytes[0] = self.flags | self.r#type as u8;
-        // Byte 1,2,3,4
-        bytes[1..=4].copy_from_slice(&self.ack_sequence_number.to_le_bytes());
-        // Byte 5,6,7,8
-        bytes[5..=8].copy_from_slice(&self.tsecr.to_le_bytes());
-        // Byte 9,10,11,12
-        bytes[9..=12].copy_from_slice(&self.alpha.to_le_bytes());
-        // Byte 13,14,15,16
-        bytes[13..=16].copy_from_slice(&self.beta.to_le_bytes());
-    }
-
-    fn read_from(bytes: &[u8]) -> Result<Self, ()> {
-        Ok(Self {
-            // Byte 0
-            r#type: PacketType::from_u8(bytes[0] & 0b00000011)?, // Err on invalid type
-            flags: bytes[0] & 0b11111100,
-            // Byte 1,2,3,4
-            ack_sequence_number: u32::from_le_bytes(bytes[1..=4].try_into().unwrap()),
-            tsecr: u32::from_le_bytes(bytes[5..=8].try_into().unwrap()),
-            alpha: f32::from_le_bytes(bytes[9..=12].try_into().unwrap()),
-            beta: f32::from_le_bytes(bytes[13..=16].try_into().unwrap()),
-        })
-    }
+pub struct FeedbackPacket {
+    pub bytes: Vec<u8>,
 }
 
-
-
-struct FeedbackPacket {
-    headers: FeedbackHeaders,
-    bytes: Vec<u8>,
-}
-
+gen_packet_from!(FeedbackPacket {
+    packet_type: PacketType,
+    _pad: Padding<6>, // Field names starting with underscore dont generate accessors.
+    ack_sequence_number: SequenceNumber,
+    tsecr: Timestamp,
+    plr: PaketLossRate,
+});
 
 impl FeedbackPacket {
-    pub fn new(ack_sequence_number: u32, tsecr: u32, alpha: f32, beta: f32) -> Self {
-        // Then Create the Header structs
-        let headers: FeedbackHeaders = FeedbackHeaders {
-            r#type: PacketType::Feedback,
-            flags: 0,
-            ack_sequence_number,
-            tsecr,
-            alpha,
-            beta,
+    pub fn new() -> Self {
+        let mut feedback_packet = Self {
+            bytes: vec![0u8; Self::PACKET_HEADER_BYTES],
         };
-        // Allocate the packet bytes.
-        let mut bytes: Vec<u8> = Vec::with_capacity(FEEDBACK_HEADER_LENGTH);
-        // Prepopulate header bytes
-        bytes.extend_from_slice(&[0u8; FEEDBACK_HEADER_LENGTH ]);
-        // Populate header values
-        headers.write_into(&mut bytes[0..FEEDBACK_HEADER_LENGTH]);
-        
-        Self {
-            headers,
-            bytes,
-        }
-    }
-
-    pub fn to_bytes(self) -> Vec<u8> {
-        self.bytes
+        feedback_packet
+            .set_packet_type(PacketType::Feedback)
+            .unwrap();
+        feedback_packet
     }
 
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, ()> {
-        if bytes.len() < FEEDBACK_HEADER_LENGTH  {
+        if bytes.len() < Self::PACKET_HEADER_BYTES {
             return Err(()); // Err on invalid size.
         }
-        Ok(Self { 
-            headers: FeedbackHeaders::read_from(&bytes[0..FEEDBACK_HEADER_LENGTH])?, // Err on invalid type
-            bytes,
-        })
+        Ok(Self { bytes })
     }
 }

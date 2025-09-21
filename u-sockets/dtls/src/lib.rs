@@ -12,9 +12,9 @@ use openssl::{
 use udp::Sock as UdpSock;
 
 /// The certificate which the server will provide.
-static SERVER_CERT: &'static [u8] = include_bytes!("server-cert.pem");
+static SERVER_CERT: &[u8] = include_bytes!("server-cert.pem");
 /// The private key used by the server.
-static SERVER_KEY: &'static [u8] = include_bytes!("server-key.pem");
+static SERVER_KEY: &[u8] = include_bytes!("server-key.pem");
 
 #[derive(Debug)]
 pub struct Sock {
@@ -37,8 +37,8 @@ fn ssl_connector() -> Result<SslConnector, io::Error> {
 /// Provision an `SslAcceptor` for servers.
 fn ssl_acceptor(certificate: &[u8], private_key: &[u8]) -> Result<SslAcceptor, io::Error> {
     let mut acceptor_builder = SslAcceptor::mozilla_intermediate(SslMethod::dtls())?;
-    acceptor_builder.set_certificate(&&X509::from_pem(certificate)?)?;
-    acceptor_builder.set_private_key(&&PKey::private_key_from_pem(private_key)?)?;
+    acceptor_builder.set_certificate(X509::from_pem(certificate)?.as_ref())?;
+    acceptor_builder.set_private_key(PKey::private_key_from_pem(private_key)?.as_ref())?;
     acceptor_builder.check_private_key()?;
     let acceptor = acceptor_builder.build();
     Ok(acceptor)

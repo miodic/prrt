@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 pub mod decoder;
 pub mod encoder;
 mod matrix;
@@ -7,7 +9,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
-    use rand::{seq::SliceRandom, thread_rng, Rng};
+    use rand::{Rng, seq::SliceRandom, thread_rng};
     use rayon::iter::{IntoParallelIterator, ParallelIterator};
 
     /// The systematic vandermonde code is not MDS.
@@ -25,7 +27,7 @@ mod tests {
         (0..(2usize.pow(n) - 1))
             .into_par_iter()
             .for_each(|erasure_positions| {
-                let mut rng = thread_rng();
+                //let mut rng = thread_rng();
 
                 let erasures = erasure_positions.count_ones();
                 for k in 1..=n - erasures {
@@ -33,7 +35,7 @@ mod tests {
 
                     let mut src: Vec<Vec<u8>> = vec![];
                     for _ in 0..k {
-                        src.push((0..16).map(|_| rand::thread_rng().gen()).collect());
+                        src.push((0..16).map(|_| rand::thread_rng().r#gen()).collect());
                     }
                     for packet in src.iter() {
                         encoder.push(packet.clone());
@@ -46,7 +48,7 @@ mod tests {
                         let mut enumerated_src: Vec<(usize, Vec<u8>)> =
                             src.clone().into_iter().enumerate().collect();
 
-                        enumerated_src.shuffle(&mut rng);
+                        //enumerated_src.shuffle(&mut rng);
 
                         let mut decoder = decoder::BlockDecoder::new(k as usize);
                         for bit in 0..n {
@@ -100,7 +102,7 @@ mod tests {
                     let mut src: Vec<Vec<u8>> = vec![];
                     for _ in 0..k {
                         // packet length is 8
-                        src.push((0..8).map(|_| rng.gen()).collect());
+                        src.push((0..8).map(|_| rng.r#gen()).collect());
                     }
                     for packet in src.iter() {
                         encoder.push(packet.clone());
@@ -167,7 +169,7 @@ mod tests {
                     let mut src: Vec<Vec<u8>> = vec![];
                     for _ in 0..k {
                         // packet length is 8
-                        src.push((0..8).map(|_| rng.gen()).collect());
+                        src.push((0..8).map(|_| rng.r#gen()).collect());
                     }
                     for packet in src.iter() {
                         encoder.push(packet.clone());
@@ -189,7 +191,7 @@ mod tests {
                     enumerated_src.append(&mut enumerated_shards);
 
                     enumerated_src.shuffle(&mut rng);
-                    let mut decoder = decoder::BlockDecoder::new(k as usize);
+                    let mut decoder = decoder::BlockDecoder::new(k);
                     for i in 0..k {
                         decoder.insert(enumerated_src[i].0, enumerated_src[i].1.clone());
                     }

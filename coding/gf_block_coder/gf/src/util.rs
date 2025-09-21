@@ -1,12 +1,12 @@
 pub const GF8_POLY: u8 = 0x1D; // x^8 = x^4 + x^3 + x^2 + 1
 pub const GF16_POLY: u16 = 0x100B; // x^16 = x^12 + x^3 + x + 1
-pub const GF8_EXP_TABLE: [u8; 256] = generate_exp_table_u8();
-pub const GF8_LOG_TABLE: [u8; 256] = generate_log_table_u8();
+pub static GF8_EXP_TABLE: [u8; 256] = generate_exp_table_u8();
+pub static GF8_LOG_TABLE: [u8; 256] = generate_log_table_u8();
 
-pub const GF8_MUL_TABLE: [[u8; 256]; 256] = generate_mul_table();
-pub const GF8_DIV_TABLE: [[u8; 256]; 256] = generate_div_table();
-pub const GF16_EXP_TABLE: [u16; 65536] = generate_exp_table_u16();
-pub const GF16_LOG_TABLE: [u16; 65536] = generate_log_table_u16();
+pub static GF8_MUL_TABLE: [[u8; 256]; 256] = generate_mul_table();
+pub static GF8_DIV_TABLE: [[u8; 256]; 256] = generate_div_table();
+pub static GF16_EXP_TABLE: [u16; 65536] = generate_exp_table_u16();
+pub static GF16_LOG_TABLE: [u16; 65536] = generate_log_table_u16();
 
 const fn generate_exp_table_u8() -> [u8; 256] {
     let mut res = [0u8; 256];

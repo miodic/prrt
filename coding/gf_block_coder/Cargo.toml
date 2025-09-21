@@ -1,10 +1,10 @@
 [package]
 name = "gf_block_coder"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
-gf = {path = "./gf"}
+gf = { path = "./gf" }
 
 [dev-dependencies]
 criterion = "0.5"

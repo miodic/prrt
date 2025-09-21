@@ -1,29 +1,17 @@
 use gf::gf8_mul;
 
+//use crate::matrix::SystematicVandermondeMatrix;
 use crate::matrix::gf8_cauchy_col;
 
-#[derive(Debug)]
+/// Example BlockEncoder
+#[derive(Debug, Default)]
 pub struct BlockEncoder {
     packets: Vec<Vec<u8>>,
     pub max_len: usize,
     base_sequence_number: u32,
 }
 
-impl Default for BlockEncoder {
-    fn default() -> Self {
-        Self {
-            packets: vec![],
-            max_len: 0,
-            base_sequence_number: 0,
-        }
-    }
-}
-
 impl BlockEncoder {
-    pub fn len(&self) -> usize {
-        self.packets.len()
-    }
-
     /// Creates a new encoder.
     pub fn new(base_sequence_number: u32) -> Self {
         Self {
@@ -41,7 +29,8 @@ impl BlockEncoder {
     /// Encode the source packets to produce p parity packets.
     pub fn encode(&mut self, p: usize) -> Vec<Vec<u8>> {
         let k = self.packets.len();
-
+        let _n = k + p;
+        //let sys_vdm_m = SystematicVandermondeMatrix::new(k, n).unwrap();
         // TODO: fix variable length packets
 
         let mut parity: Vec<Vec<u8>> = vec![Vec::with_capacity(self.max_len); p];
@@ -49,6 +38,7 @@ impl BlockEncoder {
         let mut encoder_matrix: Vec<Vec<u8>> = Vec::with_capacity(p);
         for c in 0..p {
             encoder_matrix.push(gf8_cauchy_col(c as u8, k as u8));
+            //encoder_matrix.push(sys_vdm_m.get_col(c + k).unwrap())
         }
 
         for packet_byte in 0..self.max_len {
@@ -62,10 +52,32 @@ impl BlockEncoder {
             }
         }
 
-        return parity;
+        parity
     }
 
     pub fn base_seq(&self) -> u32 {
         self.base_sequence_number
+    }
+
+    /// Encode a single parity shard at block position k + col_idx
+    ///
+    /// TODO: variable length packet encoding
+    pub fn encode_shard(col_idx: u8, source_packets: &[Vec<u8>], max_len: usize) -> Vec<u8> {
+        let k = source_packets.len();
+
+        let encoder_col = gf8_cauchy_col(col_idx, k as u8);
+
+        let mut parity_shard = Vec::with_capacity(max_len);
+
+        for packet_byte in 0..max_len {
+            let mut res = 0;
+            for i in 0..k {
+                res ^= gf8_mul(source_packets[i][packet_byte], encoder_col[i]);
+            }
+
+            parity_shard.push(res);
+        }
+
+        parity_shard
     }
 }
