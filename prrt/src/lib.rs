@@ -1,109 +1,163 @@
+#![allow(dead_code)]
+
 use std::{
     io::Error,
     net::SocketAddr,
-    sync::{
-        atomic::AtomicBool,
-        mpsc::{self, channel},
-        Arc, Mutex,
-    },
+    sync::{Arc, Mutex, atomic::AtomicBool},
     thread::{self},
-    time::Duration,
+    time::{Duration, Instant},
 };
 mod constants;
+mod controller;
 mod decoder;
 mod encoder;
 mod model;
 mod packet;
 mod receiver;
-mod scheduler;
 mod sender;
+mod threading;
+mod types;
 
-use gf_block_coder::encoder::BlockEncoder;
-use model::ChannelModel;
-use packet::{DataPacket, Packet, SchedulerMessage};
-use scheduler::Schedule;
+use packet::{ControllerMessage, DataPacket};
 
-#[cfg(all(
-    not(feature = "dtls"),
-    not(feature = "quic"),
-    not(feature = "webtransport")
-))]
+use rtrb::{Consumer, Producer, RingBuffer};
+use thread_priority::{ThreadPriority, ThreadPriorityValue, set_current_thread_priority};
+use timerfd::{SetTimeFlags, TimerFd, TimerState};
+#[cfg(not(feature = "dtls"))]
 use udp::Sock as UnderlyingSock;
 
 #[cfg(feature = "dtls")]
 use dtls::Sock as UnderlyingSock;
 
-#[cfg(feature = "quic")]
-use quic::Sock as UnderlyingSock;
-
-#[cfg(feature = "webtransport")]
-use webtransport::Sock as UnderlyingSock;
-
-/* #[derive(Debug)]
-struct Flow {
-    target_plr: f64,
-    target_delay: Duration,
-    source_rate_model: ApplicationDatarateModel,
-    packet_scheduler_tx: Sender<SendablePacket>,
-    rx: Receiver<Vec<u8>>,
-} */
+use crate::{
+    constants::{DECODER_POLLING_INTERVAL, OS_THREAD_PRIORITY, RINGBUFFER_CAPACITY},
+    encoder::block_code::CodeBlock,
+    model::{ChannelDelayModel, ChannelLossModelReceiver, ChannelLossModelSender},
+    packet::ParityPacket,
+    sender::SourcePacketOrBlock,
+    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp},
+};
 
 #[derive(Debug)]
 pub struct Sock {
     underlying_sock: Arc<UnderlyingSock>,
     sender_thread: thread::JoinHandle<()>,
     receiver_thread: thread::JoinHandle<()>,
-    scheduler_thread: thread::JoinHandle<()>,
+    controller_thread: thread::JoinHandle<()>,
     encoder_thread: thread::JoinHandle<()>,
     decoder_thread: thread::JoinHandle<()>,
-    scheduler_tx: mpsc::Sender<SchedulerMessage>,
-    socket_rx: mpsc::Receiver<Vec<u8>>,
+    app_to_controller: Producer<ControllerMessage>,
+    app_from_decoder: Consumer<Vec<u8>>,
     terminate: Arc<AtomicBool>,
+    timer: TimerFd,
+}
+
+// TODO: do the proper error handling for PRRT
+#[derive(Debug)]
+pub enum ReceiveError {
+    Timeout,
 }
 
 impl Sock {
     fn initialize_prrt(s: UnderlyingSock) -> Result<Self, Error> {
         let underlying_sock = Arc::new(s);
-        let channel_model: Arc<Mutex<ChannelModel>> = Arc::new(Mutex::new(ChannelModel::default()));
+        let sender_loss_model = Arc::new(Mutex::new(ChannelLossModelSender::default()));
+        let receiver_loss_model = Arc::new(Mutex::new(ChannelLossModelReceiver::default()));
+        let sender_delay_model = Arc::new(ChannelDelayModel::default());
+
+        let sender_seqn_state = Arc::new(AtomicSequenceNumberStore::new());
 
         let terminate: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-        let (sender_tx, sender_rx) = channel::<DataPacket>();
-        let (scheduler_tx, scheduler_rx) = channel::<SchedulerMessage>();
-        let (encoder_tx, encoder_rx) = channel::<(BlockEncoder, Schedule)>();
-        let (decoder_tx, decoder_rx) = channel::<DataPacket>();
-        let (socket_tx, socket_rx) = channel::<Vec<u8>>();
+
+        // Sending side App -> Controller -> Sender <-> Encoder
+        let (app_to_controller, controller_from_app) =
+            RingBuffer::<ControllerMessage>::new(RINGBUFFER_CAPACITY);
+        let (controller_to_sender, sender_from_controller) =
+            RingBuffer::<SourcePacketOrBlock>::new(RINGBUFFER_CAPACITY);
+
+        // (Sender <-> Encoder)
+        let (sender_to_encoder, encoder_from_sender) =
+            RingBuffer::<(u8, Arc<CodeBlock>)>::new(RINGBUFFER_CAPACITY);
+        let (encoder_to_sender, sender_from_encoder) =
+            RingBuffer::<(ParityPacket, Option<Timestamp>)>::new(256);
+
+        // Receiving side (receiver <-> decoder) -> App
+        let (receiver_to_decoder, decoder_from_receiver) =
+            RingBuffer::<DataPacket>::new(RINGBUFFER_CAPACITY);
+        let (decoder_to_receiver, receiver_from_decoder) =
+            RingBuffer::<SequenceNumber>::new(RINGBUFFER_CAPACITY);
+        let (decoder_to_app, app_from_decoder) = RingBuffer::<Vec<u8>>::new(RINGBUFFER_CAPACITY);
 
         // Start all threads
         let receiver = receiver::Receiver::new(
             underlying_sock.clone(),
-            decoder_tx,
-            terminate.clone(),
-            channel_model,
+            receiver_to_decoder,
+            receiver_from_decoder,
+            Arc::clone(&terminate),
+            sender_loss_model,
+            Arc::clone(&sender_delay_model),
+            receiver_loss_model,
+            Arc::clone(&sender_seqn_state),
         );
         let receiver_thread = receiver.run();
-        let decoder = decoder::Decoder::new(decoder_rx, socket_tx);
+        let decoder =
+            decoder::Decoder::new(decoder_from_receiver, decoder_to_receiver, decoder_to_app);
         let decoder_thread = decoder.run();
-        let encoder = encoder::Encoder::new(encoder_rx, sender_tx.clone());
+        let encoder = encoder::Encoder::new(encoder_from_sender, encoder_to_sender);
         let encoder_thread = encoder.run();
-        let sender = sender::Sender::new(sender_rx, underlying_sock.clone());
+        let sender = sender::Sender::new(
+            sender_from_controller,
+            sender_from_encoder,
+            sender_to_encoder,
+            underlying_sock.clone(),
+            Arc::clone(&terminate),
+            Arc::clone(&sender_seqn_state),
+        );
         let sender_thread = sender.run();
-        let scheduler = scheduler::Scheduler::new(encoder_tx, scheduler_rx, sender_tx);
-        let scheduler_thread = scheduler.run();
+        let controller = controller::Controller::new(
+            controller_from_app,
+            controller_to_sender,
+            sender_seqn_state,
+            sender_delay_model,
+        );
+        let controller_thread = controller.run();
+
+        match set_current_thread_priority(ThreadPriority::Crossplatform(
+            ThreadPriorityValue::try_from(OS_THREAD_PRIORITY).unwrap(),
+        )) {
+            Ok(_) => (),
+            Err(e) => println!("WARN: Could not set thread priority of PRRT-app: {e}",),
+        };
+
+        // // Timer is used in sock.receive
+        let mut timer = match TimerFd::new_custom(timerfd::ClockId::Monotonic, false, false) {
+            Ok(fd) => fd,
+            Err(e) => panic!("FATAL: Could not create TimerFd for PRRT-app: {e}",),
+        };
+        timer.set_state(
+            TimerState::Periodic {
+                current: Duration::from_micros(1), // not 0, TODO: investigate phase-offsetting the threads to minimize latency.
+                interval: DECODER_POLLING_INTERVAL,
+            },
+            SetTimeFlags::Default,
+        );
 
         Ok(Self {
             underlying_sock,
             sender_thread,
             receiver_thread,
-            scheduler_thread,
+            controller_thread,
             encoder_thread,
             decoder_thread,
-            scheduler_tx,
-            socket_rx,
+            app_to_controller,
+            app_from_decoder,
             terminate,
+            timer,
         })
     }
 
     /// Creates a new prrt socket bound to the local_addr and prepared to send to the remote_addr.
+    /// TODO: the only diff between new_sender and new_receiver is connection setup.
     pub fn new_sender(
         local_addr: SocketAddr,
         remote_addr: SocketAddr,
@@ -114,7 +168,7 @@ impl Sock {
 
         println!("Hello prrt Sock");
         match Self::initialize_prrt(s) {
-            Ok(s) => {
+            Ok(mut s) => {
                 s.update_constraints(plr, delay);
                 Ok(s)
             }
@@ -123,6 +177,7 @@ impl Sock {
     }
 
     /// Creates a new prrt socket bound to the local_addr and prepared to send to the remote_addr.
+    /// This blocks
     pub fn new_receiver(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
         let s = UnderlyingSock::new_receiver(local_addr, remote_addr)?;
 
@@ -130,25 +185,35 @@ impl Sock {
         Self::initialize_prrt(s)
     }
 
-    pub fn update_constraints(&self, plr: f64, delay: Duration) {
-        self.scheduler_tx
-            .send(SchedulerMessage::Configuration((plr, delay)))
+    pub fn update_constraints(&mut self, plr: f64, delay: Duration) {
+        self.app_to_controller
+            .push(ControllerMessage::Configuration((plr, delay)))
             .unwrap_or_else(|e| {
                 eprintln!("ERROR SOCKET: Failed to send new configuration via scheduler_tx: {e}");
             });
     }
 
     /// Receive a packet.
-    pub fn receive(&self, buffer: &mut [u8]) -> Result<usize, Error> {
-        let res = self.socket_rx.recv().unwrap();
-        buffer[..res.len()].copy_from_slice(&res);
-        Ok(res.len())
+    pub fn receive_with_timeout(&mut self, timeout: Duration) -> Result<Vec<u8>, ReceiveError> {
+        // poll until message receive. TODO: add with_timeout
+        let now = Instant::now();
+        loop {
+            let _count = self.timer.read();
+
+            if let Ok(res) = self.app_from_decoder.pop() {
+                return Ok(res);
+            }
+            if now.elapsed() > timeout {
+                return Err(ReceiveError::Timeout);
+            }
+        }
     }
 
-    pub fn send(&self, bytes: Vec<u8>) -> Result<(), Error> {
+    pub fn send(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        let now = Timestamp::now();
         match self
-            .scheduler_tx
-            .send(SchedulerMessage::Buffer(bytes.to_vec()))
+            .app_to_controller
+            .push(ControllerMessage::Buffer((bytes.to_vec(), now)))
         {
             Ok(_) => Ok(()),
             Err(e) => Err(Error::new(std::io::ErrorKind::BrokenPipe, e)),
@@ -160,19 +225,19 @@ impl Sock {
         self.terminate
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        // Drop scheduler tx, this should cause the scheduler thread to join.
-        drop(self.scheduler_tx);
-        self.scheduler_thread.join().unwrap();
-        // If the scheduler thread joned, the decoder will join.
-        self.encoder_thread.join().unwrap();
-        // If the scheduler and encoder thread joned, the sender will join.
-        self.sender_thread.join().unwrap();
-        // Now we Wait for the receiver thread to shut down.
+        // Terminate causes the sender and receiver threads to join.
         self.receiver_thread.join().unwrap();
-        // If the receiver thread joined, the decoder thread will join.
+        self.sender_thread.join().unwrap();
+
+        // If the sender/receiver threads joined, the controller, encoder and decoder threads will follow.
+        self.controller_thread.join().unwrap();
+        self.encoder_thread.join().unwrap();
         self.decoder_thread.join().unwrap();
-        // Now it is safe to drop the underlying socket.
+
+        // Now it is safe to drop the underlying socket and the app channels.
         drop(self.underlying_sock);
+        drop(self.app_to_controller);
+        drop(self.app_from_decoder);
         // Done
         println!("socket closed successfuly");
     }

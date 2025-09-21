@@ -1,6 +1,5 @@
 use std::io::{Error, Read, Write};
 use std::net::{SocketAddr, UdpSocket};
-use std::time::Duration;
 
 #[derive(Debug)]
 pub struct Sock {
@@ -10,9 +9,12 @@ pub struct Sock {
 impl Sock {
     fn new(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
         let s: UdpSocket = UdpSocket::bind(local_addr)?;
+
         s.connect(remote_addr)?;
-        s.set_read_timeout(Some(Duration::from_secs(1)))
-            .expect("Failed to set Read timeout on udp socket");
+
+        s.set_nonblocking(true)
+            .expect("Failed to set nonblocking on underlying UDP socket.");
+        //s.set_read_timeout(Some(Duration::from_secs(1))).expect("Failed to set Read timeout on udp socket");
 
         Ok(Sock { s })
     }

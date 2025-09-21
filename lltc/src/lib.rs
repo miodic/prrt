@@ -82,7 +82,7 @@ pub struct ReorderConfig {
     pub gap: u32,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct RateConfig {
     pub bitrate: u64,
     pub packet_overhead: i32,
@@ -162,17 +162,6 @@ impl Default for ReorderConfig {
             rate: 0.0,
             correlation: 0.0,
             gap: 0,
-        }
-    }
-}
-
-impl Default for RateConfig {
-    fn default() -> Self {
-        Self {
-            bitrate: 0,
-            packet_overhead: 0,
-            cell_size: 0,
-            cell_overhead: 0,
         }
     }
 }
@@ -297,11 +286,8 @@ impl NetworkConfig {
         }
 
         // Add seed if specified
-        match self.seed {
-            Some(s) => {
-                write!(cmd, " seed {}", s)?;
-            }
-            None => (),
+        if let Some(s) = self.seed {
+            write!(cmd, " seed {}", s)?;
         }
         println!("Applying: `tc {}`", &cmd[3..]);
         let cmd: Vec<&str> = cmd.split_whitespace().collect();
@@ -360,7 +346,7 @@ impl NetworkConfigurationScheduler {
 
     /// Remove the tc configuration
     pub fn cleanup(&self) -> Result<(), Box<dyn Error>> {
-        return match &self.current_device {
+        match &self.current_device {
             Some(device) => {
                 let cmd = format!("tc qdisc del dev {} root", device);
 
@@ -373,7 +359,7 @@ impl NetworkConfigurationScheduler {
                 Ok(())
             }
             None => Ok(()),
-        };
+        }
     }
 }
 

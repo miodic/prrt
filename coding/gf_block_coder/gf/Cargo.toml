@@ -1,8 +1,7 @@
 [package]
 name = "gf"
 version = "0.1.0"
-edition = "2021"
-
+edition = "2024"
 
 
 [dependencies]
@@ -10,7 +9,7 @@ edition = "2021"
 
 [dev-dependencies]
 criterion = "0.5"
-rand= "0.8"
+rand = "0.8"
 g2p = "1.1.0"
 rayon = "1.10.0"
 

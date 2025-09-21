@@ -2,7 +2,7 @@
 mod gf16_tests {
     use g2p::g2p;
     use gf::{self, gf16_add, gf16_div, gf16_mul, gf16_sub};
-    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use rand::{Rng, SeedableRng, rngs::StdRng};
     use rayon::prelude::*;
 
     g2p!(GF65536, 16, modulus: 0x1100B);
@@ -27,8 +27,8 @@ mod gf16_tests {
         const RAND_TEST_COUNT: u64 = 65536 * 65536 / 100 / 100 / 2; // 214k ~ 2*0.005% = 0.01%
         (0..RAND_TEST_COUNT).into_par_iter().for_each(|seed| {
             let mut rng = StdRng::seed_from_u64(seed);
-            let a = rng.gen::<u16>();
-            let b = rng.gen::<u16>();
+            let a = rng.r#gen::<u16>();
+            let b = rng.r#gen::<u16>();
             assertion(a, b);
             assertion(b, a);
         });

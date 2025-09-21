@@ -1,21 +1,27 @@
-mod feedback;
-mod redundancy;
-mod source;
+pub mod feedback;
+pub mod parity;
+pub mod simpleack;
+pub mod source;
 
-mod timestamp;
+use std::time::Duration;
 
+pub trait PacketHeader<const BITS: usize, const BYTES: usize> {
+    const BITS: usize = BITS;
+    const BYTES: usize = BYTES;
 
-use std::{
-    ops::{Index, IndexMut},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+    // Infallible encode to fixed words.
+    fn to_be_bytes(&self) -> [u8; BYTES];
 
-const SOURCE_PACKET_HEADER_SIZE: usize = 9;
-const PARITY_PACKET_HEADER_SIZE: usize = 11;
-pub const MTU: usize = 1500;
+    // Fallible decode from fixed words.
+    fn from_be_bytes(bytes: [u8; BYTES]) -> Self;
+}
 
+pub(crate) use feedback::FeedbackPacket;
+pub(crate) use parity::ParityPacket;
+pub(crate) use simpleack::SimpleAckPacket;
+pub(crate) use source::SourcePacket;
 
-
+use crate::types::Timestamp;
 
 /// PacketType defines the different types of packets in PRRT.
 /// There should be at most 4 types, as this should serialize to 2 bits.
@@ -24,7 +30,8 @@ pub const MTU: usize = 1500;
 pub enum PacketType {
     Feedback = 0,
     Source = 1,
-    Redundancy = 3,
+    Parity = 2,
+    SimpleAck = 3,
 }
 
 impl PacketType {
@@ -32,20 +39,31 @@ impl PacketType {
         match pt {
             0 => Ok(Self::Feedback),
             1 => Ok(Self::Source),
-            3 => Ok(Self::Redundancy),
-            _ => Err(())
+            2 => Ok(Self::Parity),
+            3 => Ok(Self::SimpleAck),
+            _ => Err(()),
         }
     }
 }
 
+const PACKET_TYPE_MASK: u8 = 0b00000011;
 
+impl PacketHeader<2, 1> for PacketType {
+    fn to_be_bytes(&self) -> [u8; 1] {
+        [*self as u8 & PACKET_TYPE_MASK]
+    }
 
+    fn from_be_bytes(bytes: [u8; 1]) -> Self {
+        PacketType::from_u8(bytes[0] & PACKET_TYPE_MASK).unwrap() // TODO: this should not be an unwrap.
+    }
+}
 
 #[non_exhaustive]
 pub enum Packet {
     SourcePacket(SourcePacket),
     ParityPacket(ParityPacket),
     FeedbackPacket(FeedbackPacket),
+    SimpleAck(SimpleAckPacket),
 }
 
 pub enum DataPacket {
@@ -55,216 +73,51 @@ pub enum DataPacket {
 impl DataPacket {
     pub fn timestamp_now(&mut self) {
         match self {
-            DataPacket::SourcePacket(source_packet) => source_packet.timstamp_now(),
-            DataPacket::ParityPacket(parity_packet) => parity_packet.timstamp_now(),
+            DataPacket::SourcePacket(source_packet) => {
+                source_packet.set_tsval(Timestamp::now()).unwrap()
+            }
+            DataPacket::ParityPacket(parity_packet) => {
+                parity_packet.set_tsval(Timestamp::now()).unwrap()
+            }
         }
     }
 }
 
 impl Packet {
-    pub fn from(bytes: Vec<u8>) -> Option<Self> {
-        match bytes[0] {
-            PACKET_TYPE_SOURCE => match SourcePacket::from_raw(bytes) {
-                Some(p) => Some(Packet::SourcePacket(p)),
-                None => None,
+    pub fn from(bytes: Vec<u8>) -> Result<Self, ()> {
+        const SRC: u8 = PacketType::Source as u8;
+        const PAR: u8 = PacketType::Parity as u8;
+        const FEE: u8 = PacketType::Feedback as u8;
+        const ACL: u8 = PacketType::SimpleAck as u8;
+        match bytes[0] & 0b11 {
+            SRC => match SourcePacket::from_bytes(bytes) {
+                Ok(p) => Ok(Packet::SourcePacket(p)),
+                Err(_) => Err(()),
             },
-            PACKET_TYPE_REDUNDANCY => match ParityPacket::from_raw(bytes) {
-                Some(p) => Some(Packet::ParityPacket(p)),
-                None => None,
+            PAR => match ParityPacket::from_bytes(bytes) {
+                Ok(p) => Ok(Packet::ParityPacket(p)),
+                Err(_) => Err(()),
             },
-            PACKET_TYPE_FEEDBACK => match FeedbackPacket::from_raw(bytes) {
-                Some(p) => Some(Packet::FeedbackPacket(p)),
-                None => None,
+            FEE => match FeedbackPacket::from_bytes(bytes) {
+                Ok(p) => Ok(Packet::FeedbackPacket(p)),
+                Err(_) => Err(()),
             },
-            _ => None,
+            ACL => match SimpleAckPacket::from_bytes(bytes) {
+                Ok(p) => Ok(Packet::SimpleAck(p)),
+                Err(_) => Err(()),
+            },
+            _ => Err(()),
         }
-    }
-}
-
-pub struct FeedbackPacket {
-    headers: Vec<u8>,
-}
-
-impl FeedbackPacket {
-    pub fn to_vec(self) -> Vec<u8> {
-        self.headers
-    }
-    pub fn from_raw(bytes: Vec<u8>) -> Option<Self> {
-        Some(FeedbackPacket { headers: bytes })
-    }
-
-    pub fn get_timestamp(&self) -> u32 {
-        u32::from_le_bytes(self.headers[1..5].try_into().unwrap())
-    }
-
-    pub fn get_loss_rate(&self) -> f32 {
-        let mut bytes = [0u8; 4];
-        bytes.copy_from_slice(&self.headers[5..5 + 4]);
-        f32::from_le_bytes(bytes)
-    }
-}
-
-#[derive(Clone)]
-pub struct SourcePacket {
-    data: Vec<u8>,
-}
-
-/// Clones payload into a Vec<u8> with reserved header space to prevent further reallocations.
-impl SourcePacket {
-    pub fn new(payload: &Vec<u8>, sequence_number: u32) -> Self {
-        let mut data = Vec::with_capacity(payload.len() + SOURCE_PACKET_HEADER_SIZE);
-        data.extend_from_slice(&vec![0; SOURCE_PACKET_HEADER_SIZE]);
-        data.extend_from_slice(payload);
-        data[0] = PACKET_TYPE_SOURCE;
-        data[1..5].copy_from_slice(&sequence_number.to_le_bytes());
-        Self { data }
-    }
-}
-
-impl SourcePacket {
-    #[inline(always)]
-    pub fn timstamp_now(&mut self) {
-        let now: u32 = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_micros() as u32;
-        self.data[1..5].copy_from_slice(&now.to_le_bytes());
-    }
-
-    pub fn from_raw(bytes: Vec<u8>) -> Option<Self> {
-        Some(SourcePacket { data: bytes })
-    }
-    pub fn ack(&self, plr: f32) -> Vec<u8> {
-        let plr_bytes = plr.to_le_bytes();
-
-        FeedbackPacket::from_raw(vec![
-            // Type
-            PACKET_TYPE_FEEDBACK,
-            // Timestamp
-            self.data[1],
-            self.data[2],
-            self.data[3],
-            self.data[4],
-            // loss rate
-            plr_bytes[0],
-            plr_bytes[1],
-            plr_bytes[2],
-            plr_bytes[3],
-        ])
-        .unwrap()
-        .to_vec()
-    }
-
-    pub fn payload(mut self) -> Vec<u8> {
-        self.data.drain(..SOURCE_PACKET_HEADER_SIZE);
-        self.data
-    }
-
-    pub fn sequence_number(&self) -> u32 {
-        let mut bytes = [0u8; 4];
-        bytes.copy_from_slice(&self.data[1..1 + 4]);
-        u32::from_le_bytes(bytes)
-    }
-}
-
-pub struct ParityPacket {
-    data: Vec<u8>,
-}
-
-impl ParityPacket {
-    #[inline(always)]
-    pub fn timstamp_now(&mut self) {
-        let now: u32 = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_micros() as u32;
-        self.data[1..5].copy_from_slice(&now.to_le_bytes());
-    }
-
-    pub fn from_raw(bytes: Vec<u8>) -> Option<Self> {
-        Some(ParityPacket { data: bytes })
-    }
-
-    pub fn new(payload: &Vec<u8>, block_index: u8, base_seq: u32, k: u8) -> Self {
-        let base_seq_bytes = base_seq.to_le_bytes();
-
-        let mut data = Vec::with_capacity(payload.len() + PARITY_PACKET_HEADER_SIZE);
-        data.extend_from_slice(&vec![
-            PACKET_TYPE_REDUNDANCY,
-            0, // timestamp
-            0, // timestamp
-            0, // timestamp
-            0, // timestamp
-            block_index,
-            k,
-            base_seq_bytes[0],
-            base_seq_bytes[1],
-            base_seq_bytes[2],
-            base_seq_bytes[3],
-        ]);
-        data.extend_from_slice(payload);
-        Self { data }
-    }
-
-    pub fn ack(&self, plr: f32) -> Vec<u8> {
-        let plr_bytes = plr.to_le_bytes();
-        FeedbackPacket::from_raw(vec![
-            // Type
-            PACKET_TYPE_FEEDBACK,
-            // Timestamp
-            self.data[1],
-            self.data[2],
-            self.data[3],
-            self.data[4],
-            plr_bytes[0],
-            plr_bytes[1],
-            plr_bytes[2],
-            plr_bytes[3],
-        ])
-        .unwrap()
-        .to_vec()
-    }
-
-    pub fn block_index(&self) -> u8 {
-        self.data[5]
-    }
-
-    pub fn k(&self) -> u8 {
-        self.data[6]
-    }
-
-    pub fn base_sequence_number(&self) -> u32 {
-        let mut bytes = [0u8; 4];
-        bytes.copy_from_slice(&self.data[7..7 + 4]);
-        u32::from_le_bytes(bytes)
-    }
-
-    pub fn payload(mut self) -> Vec<u8> {
-        self.data.drain(..PARITY_PACKET_HEADER_SIZE);
-        self.data
-    }
-}
-
-impl Index<usize> for ParityPacket {
-    fn index(&self, index: usize) -> &Self::Output {
-        &self.data[index + PARITY_PACKET_HEADER_SIZE]
-    }
-
-    type Output = u8;
-}
-
-impl IndexMut<usize> for ParityPacket {
-    fn index_mut(&mut self, index: usize) -> &mut Self::Output {
-        &mut self.data[index + PARITY_PACKET_HEADER_SIZE]
     }
 }
 
 impl AsRef<[u8]> for Packet {
     fn as_ref(&self) -> &[u8] {
         match self {
-            Packet::SourcePacket(source_packet) => &source_packet.data,
-            Packet::ParityPacket(parity_packet) => &parity_packet.data,
-            Packet::FeedbackPacket(feedback_packet) => &feedback_packet.headers,
+            Packet::SourcePacket(source_packet) => &source_packet.bytes,
+            Packet::ParityPacket(parity_packet) => &parity_packet.bytes,
+            Packet::FeedbackPacket(feedback_packet) => &feedback_packet.bytes,
+            Packet::SimpleAck(simpleack_packet) => &simpleack_packet.bytes,
         }
     }
 }
@@ -272,13 +125,104 @@ impl AsRef<[u8]> for Packet {
 impl AsRef<[u8]> for DataPacket {
     fn as_ref(&self) -> &[u8] {
         match self {
-            DataPacket::SourcePacket(source_packet) => &source_packet.data,
-            DataPacket::ParityPacket(parity_packet) => &parity_packet.data,
+            DataPacket::SourcePacket(source_packet) => &source_packet.bytes,
+            DataPacket::ParityPacket(parity_packet) => &parity_packet.bytes,
         }
     }
 }
 
-pub enum SchedulerMessage {
+#[derive(Debug)]
+pub enum ControllerMessage {
     Configuration((f64, Duration)),
-    Buffer(Vec<u8>),
+    Buffer((Vec<u8>, Timestamp)),
+}
+
+// Generic u8 header
+#[derive(Debug)]
+pub(crate) struct U8 {
+    value: u8,
+}
+
+impl From<u8> for U8 {
+    fn from(value: u8) -> Self {
+        Self { value }
+    }
+}
+
+impl PacketHeader<8, 1> for U8 {
+    fn to_be_bytes(&self) -> [u8; 1] {
+        [self.value]
+    }
+
+    fn from_be_bytes(bytes: [u8; 1]) -> Self {
+        Self { value: bytes[0] }
+    }
+}
+
+impl From<U8> for u8 {
+    fn from(val: U8) -> Self {
+        val.value
+    }
+}
+
+// Generic u16 header
+pub(crate) struct U16 {
+    value: u16,
+}
+
+impl From<u16> for U16 {
+    fn from(value: u16) -> Self {
+        Self { value }
+    }
+}
+
+impl From<U16> for u16 {
+    fn from(val: U16) -> u16 {
+        val.value
+    }
+}
+
+impl PacketHeader<16, 2> for U16 {
+    fn to_be_bytes(&self) -> [u8; 2] {
+        self.value.to_be_bytes()
+    }
+
+    fn from_be_bytes(bytes: [u8; 2]) -> Self {
+        Self {
+            value: u16::from_be_bytes(bytes),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Padding<const BITS: usize> {}
+
+impl<const BITS: usize> PacketHeader<BITS, 0> for Padding<BITS> {
+    const BITS: usize = BITS;
+    const BYTES: usize = 0;
+
+    fn to_be_bytes(&self) -> [u8; 0] {
+        [0; 0]
+    }
+
+    fn from_be_bytes(_bytes: [u8; 0]) -> Self {
+        Self {}
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BitFlag {
+    pub value: u8,
+}
+
+impl PacketHeader<1, { 1usize.div_ceil(8) }> for BitFlag {
+    fn to_be_bytes(&self) -> [u8; 1] {
+        self.value.to_be_bytes()
+    }
+
+    fn from_be_bytes(bytes: [u8; 1]) -> Self {
+        Self {
+            value: u8::from_be_bytes(bytes),
+        }
+    }
 }

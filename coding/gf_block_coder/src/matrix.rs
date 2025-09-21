@@ -1,4 +1,4 @@
-use gf::{gf8_div, gf8_exp, gf8_mul};
+use gf::{gf8_add, gf8_div, gf8_exp, gf8_log, gf8_mul, gf8_sub};
 // TODO: Add more matrices,     ?
 
 /// Assumes 1 <= k  
@@ -27,7 +27,7 @@ pub fn gf8_vdm_col(c: u8, k: u8) -> Vec<u8> {
     col.push(1);
     if k > 1 {
         // 2
-        let base: u8 = gf8_exp(c as u8);
+        let base: u8 = gf8_exp(c);
         col.push(base);
         // 3+
         for r in 2..k as usize {
@@ -50,11 +50,227 @@ pub fn gf8_cauchy_col(c: u8, k: u8) -> Vec<u8> {
     col
 }
 
+/*** MDS VDM ***/
+
+#[allow(clippy::needless_range_loop)]
+/// Create Vandermonde matrix V(elements) where V[i][j] = elements[j]^i
+/// Rows correspond to powers (0, 1, 2, ..., k-1)
+/// Columns correspond to elements
+pub fn gf8_vandermonde_matrix(elements: &[u8], k: usize) -> Vec<Vec<u8>> {
+    let mut matrix = vec![vec![0u8; elements.len()]; k];
+
+    for col_idx in 0..elements.len() {
+        let element = elements[col_idx];
+        for row_idx in 0..k {
+            if row_idx == 0 {
+                matrix[row_idx][col_idx] = 1; // element^0 = 1
+            } else if element == 0 {
+                matrix[row_idx][col_idx] = 0; // 0^i = 0 for i > 0
+            } else {
+                // element^row_idx = exp(row_idx * log(element))
+                let exp_val = (row_idx * gf8_log(element) as usize) % 255;
+                matrix[row_idx][col_idx] = gf8_exp(exp_val as u8);
+            }
+        }
+    }
+    matrix
+}
+
+/// Matrix Inversion using Gauss-Jordan elimination in GF(2^8)
+pub fn gf8_matrix_invert(matrix: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
+    let n = matrix.len();
+    if n == 0 || matrix[0].len() != n {
+        return None; // Not a square matrix
+    }
+
+    // Create augmented matrix [A | I]
+    let mut aug = vec![vec![0u8; 2 * n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            aug[i][j] = matrix[i][j];
+        }
+        aug[i][i + n] = 1; // Identity matrix on the right
+    }
+
+    // Gauss-Jordan elimination
+    for i in 0..n {
+        // Find pivot
+        let mut pivot_row = i;
+        for k in i + 1..n {
+            if aug[k][i] != 0 && aug[pivot_row][i] == 0 {
+                pivot_row = k;
+                break;
+            }
+        }
+
+        if aug[pivot_row][i] == 0 {
+            return None; // Matrix is singular
+        }
+
+        // Swap rows if needed
+        if pivot_row != i {
+            aug.swap(i, pivot_row);
+        }
+
+        // Make pivot 1
+        let pivot = aug[i][i];
+        if pivot != 1 {
+            for j in 0..2 * n {
+                aug[i][j] = gf8_div(aug[i][j], pivot);
+            }
+        }
+
+        // Eliminate column
+        for k in 0..n {
+            if k != i && aug[k][i] != 0 {
+                let factor = aug[k][i];
+                for j in 0..2 * n {
+                    aug[k][j] = gf8_sub(aug[k][j], gf8_mul(factor, aug[i][j]));
+                }
+            }
+        }
+    }
+
+    // Extract the inverse matrix
+    let mut inverse = vec![vec![0u8; n]; n];
+    for i in 0..n {
+        for j in 0..n {
+            inverse[i][j] = aug[i][j + n];
+        }
+    }
+
+    Some(inverse)
+}
+
+#[allow(clippy::needless_range_loop)]
+/// Multiplies two matrices in GF(2^8)
+pub fn gf8_matrix_multiply(a: &[Vec<u8>], b: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let rows_a = a.len();
+    let cols_a = a[0].len();
+    let cols_b = b[0].len();
+
+    debug_assert_eq!(cols_a, b.len());
+
+    let mut result = vec![vec![0u8; cols_b]; rows_a];
+
+    for i in 0..rows_a {
+        for k in 0..cols_a {
+            for j in 0..cols_b {
+                result[i][j] = gf8_add(result[i][j], gf8_mul(a[i][k], b[k][j]));
+            }
+        }
+    }
+
+    result
+}
+
+/// Creates the systematic MDS generator matrix:
+/// G = [I_k | V(a)^-1 x V(b)]
+/// where 'a' has k elements and 'b' has (n-k) distinct elements
+pub fn gf8_systematic_vandermonde_generator(k: usize, a: &[u8], b: &[u8]) -> Option<Vec<Vec<u8>>> {
+    if a.len() != k {
+        return None;
+    }
+
+    let n_minus_k = b.len();
+    let n = k + n_minus_k;
+
+    // V(a) k×k matrix
+    let v_a = gf8_vandermonde_matrix(a, k);
+
+    // V(b) k×(n-k) matrix
+    let v_b = gf8_vandermonde_matrix(b, k);
+
+    // V(a)^-1
+    let v_a_inv = gf8_matrix_invert(&v_a)?;
+
+    // V(a)^-1 x V(b)
+    let parity_part = gf8_matrix_multiply(&v_a_inv, &v_b);
+
+    // systematic generator matrix
+    let mut g = vec![vec![0u8; n]; k];
+
+    for i in 0..k {
+        // Identity part
+        g[i][i] = 1;
+        // Parity part
+        for j in 0..n_minus_k {
+            g[i][k + j] = parity_part[i][j];
+        }
+    }
+
+    Some(g)
+}
+
+/// Wrapper over gf8_systematic_vandermonde_generator to construct from on k,n
+///
+/// Paper Systematic MDS Erasure Codes Based on Vandermonde Matrices Jérôme Lacan and Jérôme Fimes
+pub fn gf8_systematic_vandermonde_generator_consecutive(
+    k: usize,
+    n: usize,
+) -> Option<Vec<Vec<u8>>> {
+    if n < k {
+        return None;
+    }
+
+    // Use consecutive powers: a = [1, α, α^2, ..., α^(k-1)]
+    let mut a = Vec::with_capacity(k);
+    for i in 0..k {
+        a.push(gf8_exp(i as u8));
+    }
+
+    // Use next consecutive powers: b = [α^k, α^(k+1), ..., α^(n-1)]
+    let mut b = Vec::with_capacity(n - k);
+    for i in k..n {
+        b.push(gf8_exp(i as u8));
+    }
+
+    gf8_systematic_vandermonde_generator(k, &a, &b)
+}
+
+pub struct SystematicVandermondeMatrix {
+    matrix: Vec<Vec<u8>>,
+}
+
+impl SystematicVandermondeMatrix {
+    pub fn new(k: usize, n: usize) -> Option<Self> {
+        let matrix = gf8_systematic_vandermonde_generator_consecutive(k, n)?;
+        Some(Self { matrix })
+    }
+
+    pub fn get_col(&self, i: usize) -> Option<Vec<u8>> {
+        // Check if matrix is empty or column index is out of bounds
+        if self.matrix.is_empty() || i >= self.matrix[0].len() {
+            return None;
+        }
+
+        let mut col = Vec::with_capacity(self.matrix.len());
+        for row in &self.matrix {
+            col.push(row[i]);
+        }
+        Some(col)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gf::gf8_exp;
 
-    use super::gf8_vdm_col;
+    use super::*;
+
+    #[test]
+    // Example usage:
+    pub fn test_systematic_vdm() {
+        // Create a [7,4] systematic MDS code
+        let k = 4;
+        let n = 7;
+        let g = gf8_systematic_vandermonde_generator_consecutive(k, n);
+        assert!(g.is_some());
+        println!("{:?}", g.unwrap());
+
+        let a = gf8_vandermonde_matrix(&[1, 2, 3, 4, 5], 5);
+        println!("{:?}", a);
+    }
 
     #[test]
     fn test_vdm_col() {
