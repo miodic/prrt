@@ -9,6 +9,7 @@ use syn::{
 #[derive(Debug)]
 struct HeaderConfig {
     target: TypePath,
+    target_field: Ident,
     fields: Vec<HeaderField>,
 }
 
@@ -21,6 +22,11 @@ struct HeaderField {
 impl Parse for HeaderConfig {
     fn parse(input: ParseStream) -> Result<Self> {
         let target: TypePath = input.parse()?;
+
+        let paren_content;
+        syn::parenthesized!(paren_content in input);
+        let target_field: Ident = paren_content.parse()?;
+
         let content;
         syn::braced!(content in input);
 
@@ -34,14 +40,20 @@ impl Parse for HeaderConfig {
                 content.parse::<Token![,]>()?;
             }
         }
-        Ok(HeaderConfig { target, fields })
+        Ok(HeaderConfig {
+            target,
+            target_field,
+            fields,
+        })
     }
 }
 
+/// Proc Macro to generate boileplate for efficient header field access.
 #[proc_macro]
 pub fn gen_packet_from(input: TokenStream) -> TokenStream {
     let config: HeaderConfig = parse_macro_input!(input as HeaderConfig);
     let target = &config.target;
+    let target_field = &config.target_field;
 
     let mut offset_expr = quote!(0usize);
     let mut getters = Vec::new();
@@ -52,7 +64,6 @@ pub fn gen_packet_from(input: TokenStream) -> TokenStream {
         let name = &field.name;
         let ty = &field.ty;
 
-        // ===== compile-time bit offset of this field =====
         let current_offset = offset_expr.clone();
         offset_expr = quote! { #offset_expr + <#ty>::BITS };
 
@@ -64,7 +75,7 @@ pub fn gen_packet_from(input: TokenStream) -> TokenStream {
         let getter_name = name.clone();
         let setter_name = format_ident!("set_{}", name.clone());
 
-        // skip private “_pad” style fields
+        // dont generate getters/setters for names that start with `_`
         if name.to_string().starts_with('_') {
             continue;
         }
@@ -72,8 +83,8 @@ pub fn gen_packet_from(input: TokenStream) -> TokenStream {
         getters.push(quote! {
             #[inline]
             pub fn #getter_name(&self) -> Result<#ty, PacketError> {
-                debug_assert!(self.bytes.len() >= Self::PACKET_HEADER_BYTES);
-                let header_bytes: &[u8; Self::PACKET_HEADER_BYTES] = self.bytes
+                debug_assert!(self.#target_field.len() >= Self::PACKET_HEADER_BYTES);
+                let header_bytes: &[u8; Self::PACKET_HEADER_BYTES] = self.#target_field
                     .get(..Self::PACKET_HEADER_BYTES)
                     .ok_or(PacketError::TruncatedHeader)?
                     .try_into()
@@ -125,8 +136,8 @@ pub fn gen_packet_from(input: TokenStream) -> TokenStream {
         setters.push(quote! {
             #[inline]
             pub fn #setter_name(&mut self, value: #ty) -> Result<(), PacketError> {
-                debug_assert!(self.bytes.len() >= Self::PACKET_HEADER_BYTES);
-                let header_bytes: &mut [u8; Self::PACKET_HEADER_BYTES] = self.bytes
+                debug_assert!(self.#target_field.len() >= Self::PACKET_HEADER_BYTES);
+                let header_bytes: &mut [u8; Self::PACKET_HEADER_BYTES] = self.#target_field
                     .get_mut(..Self::PACKET_HEADER_BYTES)
                     .ok_or(PacketError::TruncatedHeader)?
                     .try_into()
@@ -183,21 +194,7 @@ pub fn gen_packet_from(input: TokenStream) -> TokenStream {
 
     // generate `impl Packet`
     let expanded = quote! {
-        #[derive(Debug, Clone)]
-        pub enum PacketError {
-            TruncatedHeader,
-        }
-
-        impl std::fmt::Display for PacketError {
-            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                match self {
-                    Self::TruncatedHeader => write!(f, "Packet buffer too small"),
-                }
-            }
-        }
-
-        impl std::error::Error for PacketError {}
-
+        type PacketError = crate::packet::PacketError;
 
         impl #target {
             pub const PACKET_HEADER_BITS  : usize = #total_bits;

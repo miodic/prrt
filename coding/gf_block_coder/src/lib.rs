@@ -2,7 +2,7 @@
 
 pub mod decoder;
 pub mod encoder;
-mod matrix;
+pub mod matrix;
 
 #[cfg(test)]
 mod tests {
@@ -45,7 +45,7 @@ mod tests {
                     // src holds k src packets and n-k=p shards
 
                     for _ in 0..1 {
-                        let mut enumerated_src: Vec<(usize, Vec<u8>)> =
+                        let enumerated_src: Vec<(usize, Vec<u8>)> =
                             src.clone().into_iter().enumerate().collect();
 
                         //enumerated_src.shuffle(&mut rng);

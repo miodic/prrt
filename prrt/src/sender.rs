@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     io::ErrorKind,
     sync::{
         Arc,
@@ -8,21 +9,17 @@ use std::{
 };
 
 use crate::{
-    constants::{DECODER_POLLING_INTERVAL, LAZY_CYCLE_CODING_START_OFFSET},
-    encoder::block_code::CodeBlock,
+    constants::{LAZY_CYCLE_CODING_START_OFFSET, PRRT_TICK_DURATION},
+    encoder::block_encoder::CodeBlock,
     packet::{ParityPacket, SourcePacket},
     threading::spawn_polling_thread,
     types::{
         AtomicSequenceNumberStore, LayeredTimeWheel, Timestamp, sequence_number::SeqNInnerType,
+        socket::UnderlyingSock,
     },
 };
 
 use rtrb::{Consumer, Producer};
-#[cfg(not(feature = "dtls"))]
-use udp::Sock as UnderlyingSock;
-
-#[cfg(feature = "dtls")]
-use dtls::Sock as UnderlyingSock;
 
 pub(crate) enum SourcePacketOrBlock {
     Sourcepacket(SourcePacket),
@@ -43,6 +40,9 @@ pub struct Sender {
     terminate: Arc<AtomicBool>,
     sender_seqn_store: Arc<AtomicSequenceNumberStore>,
     timewheel: LayeredTimeWheel<ParityPacketOrEncodingJob>,
+
+    send_source_queue: VecDeque<SourcePacket>,
+    send_parity_queue: VecDeque<ParityPacket>,
 }
 
 impl Sender {
@@ -62,24 +62,9 @@ impl Sender {
             terminate,
             sender_seqn_store,
             timewheel: LayeredTimeWheel::new(),
+            send_source_queue: VecDeque::new(),
+            send_parity_queue: VecDeque::new(),
         }
-    }
-
-    fn send_packet(&self, message: &[u8]) {
-        match self.underlying_sock.send(message) {
-            Ok(_bytes) => (),
-            Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
-                eprintln!(
-                    "ERROR: Sender source async send call failed, underlying socket busy, dropping the packet"
-                );
-            }
-            Err(e) => {
-                eprintln!(
-                    "FATAL: Sender source encountered IO error on underlying socket: {e}. Shutting down."
-                );
-                self.terminate.store(true, Ordering::Relaxed);
-            }
-        };
     }
 
     fn send_encoding_job(&mut self, cycle: u8, block: Arc<CodeBlock>) {
@@ -91,13 +76,12 @@ impl Sender {
     }
 
     pub fn run(mut self) -> JoinHandle<()> {
-        spawn_polling_thread("PRRT-sender", DECODER_POLLING_INTERVAL, move || {
+        spawn_polling_thread("PRRT-sender", PRRT_TICK_DURATION, move || {
             // 1. Handle controller messages
             while let Ok(message) = self.sender_from_controller.pop() {
                 match message {
-                    SourcePacketOrBlock::Sourcepacket(mut source_packet) => {
-                        source_packet.set_tsval(Timestamp::now()).unwrap();
-                        self.send_packet(&source_packet.bytes);
+                    SourcePacketOrBlock::Sourcepacket(source_packet) => {
+                        self.send_source_queue.push_back(source_packet);
                     }
                     SourcePacketOrBlock::Block(code_block) => {
                         let block: Arc<CodeBlock> = Arc::new(code_block);
@@ -122,15 +106,15 @@ impl Sender {
             }
 
             // 2. Handle encoder parity packets
-            while let Ok((mut parity_packet, send_time)) = self.sender_from_encoder.pop() {
+            while let Ok((parity_packet, send_time)) = self.sender_from_encoder.pop() {
                 match send_time {
                     Some(deadline) => self.timewheel.insert(
                         ParityPacketOrEncodingJob::ParityPacket(parity_packet),
                         deadline,
                     ),
                     None => {
-                        parity_packet.set_tsval(Timestamp::now()).unwrap();
-                        self.send_packet(&parity_packet.bytes);
+                        self.send_parity_queue.push_back(parity_packet);
+                        // TODO: verify i do this in send_mmsg_iov: parity_packet.set_tsval(Timestamp::now()).unwrap();
                     }
                 }
             }
@@ -139,14 +123,13 @@ impl Sender {
             let expired = self.timewheel.advance().into_iter().flatten();
             for (_deadline, parity_packet_or_encoding_job) in expired {
                 match parity_packet_or_encoding_job {
-                    ParityPacketOrEncodingJob::ParityPacket(mut parity_packet) => {
+                    ParityPacketOrEncodingJob::ParityPacket(parity_packet) => {
                         println!(
                             "INFO: SENDER send parity packet with base-seq {} and block-position {:?}",
                             parity_packet.base_sequence_number().unwrap(),
                             parity_packet.block_index().unwrap()
                         );
-                        parity_packet.set_tsval(Timestamp::now()).unwrap();
-                        self.send_packet(&parity_packet.bytes);
+                        self.send_parity_queue.push_back(parity_packet);
                     }
                     ParityPacketOrEncodingJob::EncodingJob((cycle, block)) => {
                         // 1. check if the cycle is still needed:
@@ -176,6 +159,21 @@ impl Sender {
                             );
                         }
                         self.send_encoding_job(cycle, block);
+                    }
+                }
+            }
+
+            // batch-send all queued messages
+            if let Err(e) = self
+                .underlying_sock
+                .send_packets(&mut self.send_source_queue, &mut self.send_parity_queue)
+            {
+                match e.kind() {
+                    ErrorKind::WouldBlock | ErrorKind::Interrupted => (),
+                    _ => {
+                        eprintln!("FATAL: Receiver encountered IO error: {e}. Shutting down.");
+                        self.terminate.store(true, Ordering::Relaxed);
+                        return false;
                     }
                 }
             }

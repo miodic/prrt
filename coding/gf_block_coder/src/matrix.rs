@@ -1,4 +1,4 @@
-use gf::{gf8_add, gf8_div, gf8_exp, gf8_log, gf8_mul, gf8_sub};
+pub use gf::{gf8_add, gf8_div, gf8_exp, gf8_log, gf8_mul, gf8_sub};
 // TODO: Add more matrices,     ?
 
 /// Assumes 1 <= k  

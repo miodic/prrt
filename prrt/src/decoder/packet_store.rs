@@ -1,4 +1,4 @@
-use gf_block_coder::decoder::BlockDecoder;
+use crate::decoder::block_decoder::BlockDecoder;
 use std::collections::{HashMap, HashSet};
 
 use crate::{
@@ -131,7 +131,7 @@ impl PacketStore {
                 match tmp_src_packet {
                     Some(sp) => {
                         insert_result |=
-                            block_decoder.insert(i as usize, sp.internal_bytes().to_vec()); // TODO: !!! make the block_decoder accept &[u8] instead of cloning!!!!!
+                            block_decoder.insert_source_packet(sp.application_packet(), i as usize);
                     }
                     None => {
                         open_positions.push(i as usize);
@@ -140,10 +140,7 @@ impl PacketStore {
             }
             if let Some(parity_packets) = self.block_store.remove(&base_sequence_number) {
                 for par in parity_packets {
-                    insert_result |= block_decoder.insert(
-                        Into::<u8>::into(par.block_index().unwrap()) as usize + k as usize,
-                        par.internal_bytes(),
-                    );
+                    insert_result |= block_decoder.insert_parity_packet(par);
                 }
             }
 
@@ -213,7 +210,7 @@ impl PacketStore {
         while veil != seq {
             // if veil is alive -> break.
             if let Some(packet) = self.source_store.get(&veil)
-                && packet.deadline().unwrap().is_after(now)
+                && packet.payload.deadline().unwrap().is_after(now)
             {
                 break;
             }

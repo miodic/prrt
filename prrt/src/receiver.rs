@@ -1,13 +1,17 @@
 use crate::{
     ChannelLossModelReceiver, ChannelLossModelSender,
-    constants::{DECODER_POLLING_INTERVAL, MTU},
+    constants::{MTU, PRRT_TICK_DURATION, SOCKET_BATCH_SIZE},
     model::ChannelDelayModel,
-    packet::{DataPacket, Packet, SimpleAckPacket},
+    packet::{
+        BlockAckPacket, DataPacket, FeedbackPacket, PacketType, ParityPacket, SourcePacket,
+        packet_buffer::PacketBuffer,
+    },
     threading::spawn_polling_thread,
-    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp},
+    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp, socket::UnderlyingSock},
 };
 
 use std::{
+    collections::VecDeque,
     io::ErrorKind,
     sync::{
         Arc, Mutex,
@@ -17,21 +21,19 @@ use std::{
 };
 
 use rtrb::{Consumer, Producer};
-#[cfg(not(feature = "dtls"))]
-use udp::Sock as UnderlyingSock;
-
-#[cfg(feature = "dtls")]
-use dtls::Sock as UnderlyingSock;
 
 pub struct Receiver {
     underlying_sock: Arc<UnderlyingSock>,
     receiver_to_decoder: Producer<DataPacket>,
-    receiver_from_decoder: Consumer<SequenceNumber>,
+    receiver_from_decoder: Consumer<(SequenceNumber, u8)>,
     terminate: Arc<AtomicBool>,
     sender_loss_model: Arc<Mutex<ChannelLossModelSender>>,
     sender_delay_model: Arc<ChannelDelayModel>,
     receiver_loss_model: Arc<Mutex<ChannelLossModelReceiver>>,
     sender_seqn_store: Arc<AtomicSequenceNumberStore>,
+    receive_buffers: VecDeque<PacketBuffer>,
+    send_feedback_queue: VecDeque<FeedbackPacket>,
+    send_block_ack_queue: VecDeque<BlockAckPacket>,
 }
 
 impl Receiver {
@@ -39,7 +41,7 @@ impl Receiver {
     pub fn new(
         underlying_sock: Arc<UnderlyingSock>,
         receiver_to_decoder: Producer<DataPacket>,
-        receiver_from_decoder: Consumer<SequenceNumber>,
+        receiver_from_decoder: Consumer<(SequenceNumber, u8)>,
         terminate: Arc<AtomicBool>,
         sender_loss_model: Arc<Mutex<ChannelLossModelSender>>,
         sender_delay_model: Arc<ChannelDelayModel>,
@@ -55,17 +57,98 @@ impl Receiver {
             sender_delay_model,
             receiver_loss_model,
             sender_seqn_store,
+            receive_buffers: VecDeque::with_capacity(SOCKET_BATCH_SIZE),
+            send_feedback_queue: VecDeque::new(),
+            send_block_ack_queue: VecDeque::new(),
         }
     }
 
     pub fn run(mut self) -> JoinHandle<()> {
-        spawn_polling_thread("PRRT-receiver", DECODER_POLLING_INTERVAL, move || {
+        spawn_polling_thread("PRRT-receiver", PRRT_TICK_DURATION, move || {
             loop {
-                let mut buf = vec![0; MTU];
+                // Ensure we have at least SOCKET_BATCH_SIZE receive buffers
+                while self.receive_buffers.len() < SOCKET_BATCH_SIZE {
+                    self.receive_buffers.push_back(PacketBuffer::new());
+                }
+                let mut buffers: [PacketBuffer; SOCKET_BATCH_SIZE] =
+                    std::array::from_fn(|_| self.receive_buffers.pop_front().unwrap());
 
-                match self.underlying_sock.receive(&mut buf) {
-                    Ok(bytes) => {
-                        buf.truncate(bytes);
+                match self.underlying_sock.receive_batch(&mut buffers) {
+                    Ok((_receive_count, received_bytes)) => {
+                        // consume buffers
+                        for (buffer, &len) in buffers.into_iter().zip(received_bytes.iter()) {
+                            if len == 0 {
+                                // no bytes were written, reuse the buffer.
+                                self.receive_buffers.push_back(buffer);
+                                continue;
+                            }
+                            // Process the received buffer.
+                            match buffer.packet_type().unwrap() {
+                                PacketType::Source => {
+                                    // construct SourcePacket by consuming buffer
+                                    let mut bytes: Vec<u8> = (buffer.bytes as Box<[u8]>).into_vec();
+                                    bytes.truncate(len);
+                                    if let Ok(source_packet) = SourcePacket::from_bytes(bytes) {
+                                        // Generate ack from the source packet and enqueue it for batch-sending. TODO: investigate if batching is acceptable.
+                                        let plr = self.receiver_loss_model.lock().unwrap().plr();
+                                        self.send_feedback_queue.push_back(source_packet.ack(plr));
+
+                                        // Send source packet to decoder
+                                        self.receiver_to_decoder
+                                                .push(DataPacket::SourcePacket(source_packet))
+                                                .unwrap_or_else(|e| {
+                                                    eprintln!("ERROR RECEIVER: failed to send source packet via receiver_to_decoder: Buffer is full, dropping packet{e} open:{}", self.receiver_to_decoder.slots());
+                                                });
+                                    };
+                                }
+                                PacketType::Parity => {
+                                    // construct ParityPacket by consuming buffer
+                                    let mut bytes: Vec<u8> = (buffer.bytes as Box<[u8]>).into_vec();
+                                    bytes.truncate(len);
+                                    if let Ok(parity_packet) = ParityPacket::from_bytes(bytes) {
+                                        // Send parity packet to decoder
+                                        self.receiver_to_decoder
+                                            .push(DataPacket::ParityPacket(parity_packet)).unwrap_or_else(|e| {
+                                                panic!("ERROR RECEIVER: failed to send parity packet via receiver_to_decoder: Buffer is full, dropping packet: {e}");
+                                            });
+                                    }
+                                }
+                                PacketType::Feedback => {
+                                    // construct FeedbackPacket without consuming the buffer.
+                                    if let Ok(feedback_packet) =
+                                        FeedbackPacket::from_bytes(buffer.bytes.as_ref())
+                                    {
+                                        // handle feedback
+                                        let now = Timestamp::now();
+                                        let tsecr = feedback_packet.tsecr().unwrap();
+                                        let rtt = now.micros().wrapping_sub(tsecr.micros());
+                                        let plr = feedback_packet.plr().unwrap();
+                                        let seqn = feedback_packet.ack_sequence_number().unwrap();
+
+                                        // Tell sender that a parity packet of
+                                        self.sender_seqn_store.set(seqn.into());
+                                        self.sender_loss_model.lock().unwrap().update(plr);
+                                        self.sender_delay_model.update(rtt);
+                                    }
+                                    // Re-use the buffer
+                                    self.receive_buffers.push_back(buffer);
+                                }
+                                PacketType::BlockAck => {
+                                    // construct BlockAckPacket without consuming the buffer.
+                                    if let Ok(block_ack_packet) =
+                                        BlockAckPacket::from_bytes(buffer.bytes.as_ref())
+                                    {
+                                        // handle block-acknowledgment
+                                        let seqn = block_ack_packet.ack_sequence_number().unwrap();
+                                        let k: u8 = block_ack_packet.k().unwrap().into();
+                                        self.sender_seqn_store
+                                            .set_range(seqn.into(), usize::from(seqn) + k as usize); // TODO: i think this can break when wrapping (maybe fix with window-advance cleanup).
+                                    }
+                                    // Re-use the buffer
+                                    self.receive_buffers.push_back(buffer);
+                                }
+                            };
+                        }
                     }
                     Err(ref e) if e.kind() == ErrorKind::WouldBlock => {
                         // Nothing to receive, break out of the receiving loop.
@@ -75,71 +158,31 @@ impl Receiver {
                         eprintln!(
                             "FATAL: Receiver encountered IO error on underlying socket: {e}. Shutting down."
                         );
-                        self.terminate.store(false, Ordering::Relaxed);
+                        self.terminate.store(true, Ordering::Relaxed);
                         return false;
                     }
                 }
-                match Packet::from(buf) {
-                    Ok(p) => match p {
-                        Packet::SourcePacket(source_packet) => {
-                            // Send ack
-                            let plr = self.receiver_loss_model.lock().unwrap().plr();
-                            self.underlying_sock
-                                .send(&source_packet.ack(plr).bytes)
-                                .unwrap_or_else(|e| {
-                                    eprintln!("ERROR RECEIVER: failed to send source packet acknowledgment to underlying_sock: {e}");
-                                    0
-                                });
-                            // Send source packet to decoder
-                            self.receiver_to_decoder
-                                .push(DataPacket::SourcePacket(source_packet))
-                                .unwrap_or_else(|e| {
-                                    eprintln!("ERROR RECEIVER: failed to send source packet via receiver_to_decoder: Buffer is full, dropping packet{e}");
-                                });
-                        }
-                        Packet::ParityPacket(parity_packet) => {
-                            // Send parity packet to decoder.
-                            self
-                                .receiver_to_decoder
-                                .push(DataPacket::ParityPacket(parity_packet)).unwrap_or_else(|e| {
-                                    panic!("ERROR RECEIVER: failed to send parity packet via receiver_to_decoder: Buffer is full, dropping packet: {e}");
-                                });
-                        }
-                        Packet::FeedbackPacket(feedback_packet) => {
-                            // handle feedback
-                            let now = Timestamp::now();
-                            let tsecr = feedback_packet.tsecr().unwrap();
-                            let rtt = now.micros().wrapping_sub(tsecr.micros());
-                            let plr = feedback_packet.plr().unwrap();
-                            let seqn = feedback_packet.ack_sequence_number().unwrap();
-
-                            // Tell sender that a parity packet of
-                            self.sender_seqn_store.set(seqn.into());
-                            self.sender_loss_model.lock().unwrap().update(plr);
-                            self.sender_delay_model.update(rtt);
-                        }
-                        Packet::SimpleAck(simpleack_packet) => {
-                            let seqn = simpleack_packet.ack_sequence_number().unwrap();
-                            self.sender_seqn_store.set(seqn.into()); // TODO: i think this can break when wrapping (maybe fix with window-advance cleanup).
-                        }
-                    },
-                    Err(()) => {
-                        println!("WARN: Received malformed packet, ignoring");
-                    }
-                };
             }
 
             // 2. check if we have to acknowledge decoded packets:
-            while let Ok(seqn) = self.receiver_from_decoder.pop() {
-                let simple_ack_packet = SimpleAckPacket::new(seqn);
-                self.underlying_sock
-                    .send(&simple_ack_packet.bytes)
-                    .unwrap_or_else(|e| {
-                        eprintln!(
-                            "ERROR RECEIVER: failed to send simpleack to underlying_sock: {e}"
-                        );
-                        0
-                    });
+            while let Ok((base_seqn, k)) = self.receiver_from_decoder.pop() {
+                let block_ack_packet = BlockAckPacket::new(base_seqn, k);
+                self.send_block_ack_queue.push_back(block_ack_packet);
+            }
+
+            // 3. batch-send Feedback and BlockAck packets
+            if let Err(e) = self.underlying_sock.send_feedback(
+                &mut self.send_feedback_queue,
+                &mut self.send_block_ack_queue,
+            ) {
+                match e.kind() {
+                    ErrorKind::WouldBlock | ErrorKind::Interrupted => (),
+                    _ => {
+                        eprintln!("FATAL: Receiver encountered IO error: {e}. Shutting down.");
+                        self.terminate.store(true, Ordering::Relaxed);
+                        return false;
+                    }
+                }
             }
 
             !self.terminate.load(Ordering::Relaxed)

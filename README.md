@@ -30,6 +30,8 @@ Datapath features are mutually exclusive. Currently (8) planned:
 # Run the main.rs, requires sudo due to `tc` commands.
 cargo build --bin main --release --no-default-features --features=prrt-dtls; sudo ./target/release/main
 cargo build --bin main --release --no-default-features --features=prrt-udp; time sudo ./target/release/main
+# Run testbench1, currently a throughput test, needs capabilities to set thread priority.
+cargo build --bin testbench1 --release --no-default-features --features=prrt-udp; sudo setcap 'cap_sys_nice=eip' ./target/release/testbench1; ./target/release/testbench1
 ```
 
 ```bash

@@ -21,9 +21,11 @@ prrt_packet_header_macro = { path = "../proc_macros/prrt_packet_header_macro" }
 rand = "0.9.2"
 
 [features]
-default = ["udp", "seq24"]
+default = ["udp", "seq24", "thread-priority"]
 udp = ["dep:udp"]
 dtls = ["dep:dtls"]
+thread-pinning = []
+thread-priority = []
 
 # Sequence number bit-width
 seq64 = []

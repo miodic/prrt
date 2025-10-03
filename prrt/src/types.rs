@@ -15,3 +15,5 @@ pub(crate) use timestamp::Timestamp;
 
 pub mod protocol_time;
 pub(crate) use protocol_time::ProtocolTime;
+
+pub mod socket;

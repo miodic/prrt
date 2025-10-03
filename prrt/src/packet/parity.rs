@@ -5,12 +5,12 @@ use crate::{
     types::{SequenceNumber, Timestamp},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ParityPacket {
     pub bytes: Vec<u8>,
 }
 
-gen_packet_from!(ParityPacket {
+gen_packet_from!(ParityPacket(bytes) {
     packet_type: PacketType,
     _pad: Padding<6>, // Field names starting with underscore dont generate accessors.
     tsval: Timestamp,
@@ -48,6 +48,7 @@ impl ParityPacket {
         Ok(Self { bytes })
     }
 
+    // TODO: this is not good enough
     pub fn internal_bytes(mut self) -> Vec<u8> {
         self.bytes.split_off(Self::PACKET_HEADER_BYTES)
     }

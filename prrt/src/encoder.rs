@@ -1,11 +1,11 @@
-pub(crate) mod block_code;
+pub(crate) mod block_encoder;
 
 use std::{sync::Arc, thread::JoinHandle};
 
 use rtrb::{Consumer, Producer};
 
 use crate::{
-    constants::DECODER_POLLING_INTERVAL, encoder::block_code::CodeBlock, packet::ParityPacket,
+    constants::PRRT_TICK_DURATION, encoder::block_encoder::CodeBlock, packet::ParityPacket,
     threading::spawn_polling_thread, types::Timestamp,
 };
 
@@ -35,7 +35,7 @@ impl Encoder {
     }
 
     pub fn run(mut self) -> JoinHandle<()> {
-        spawn_polling_thread("PRRT-encoder", DECODER_POLLING_INTERVAL, move || {
+        spawn_polling_thread("PRRT-encoder", PRRT_TICK_DURATION, move || {
             // TODO: parallelization
             // TODO: encode should work on the packet vector directly to avoid a clone.
             while let Ok((cycle, block)) = self.encoder_from_sender.pop() {

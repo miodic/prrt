@@ -18,27 +18,22 @@ mod sender;
 mod threading;
 mod types;
 
-use packet::{ControllerMessage, DataPacket};
+use packet::DataPacket;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 use thread_priority::{ThreadPriority, ThreadPriorityValue, set_current_thread_priority};
 use timerfd::{SetTimeFlags, TimerFd, TimerState};
-#[cfg(not(feature = "dtls"))]
-use udp::Sock as UnderlyingSock;
-
-#[cfg(feature = "dtls")]
-use dtls::Sock as UnderlyingSock;
 
 use crate::{
-    constants::{DECODER_POLLING_INTERVAL, OS_THREAD_PRIORITY, RINGBUFFER_CAPACITY},
-    encoder::block_code::CodeBlock,
+    constants::{OS_THREAD_PRIORITY, PRRT_TICK_DURATION, RINGBUFFER_CAPACITY},
+    controller::ControllerMessage,
+    encoder::block_encoder::CodeBlock,
     model::{ChannelDelayModel, ChannelLossModelReceiver, ChannelLossModelSender},
     packet::ParityPacket,
     sender::SourcePacketOrBlock,
-    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp},
+    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp, socket::UnderlyingSock},
 };
 
-#[derive(Debug)]
 pub struct Sock {
     underlying_sock: Arc<UnderlyingSock>,
     sender_thread: thread::JoinHandle<()>,
@@ -85,7 +80,7 @@ impl Sock {
         let (receiver_to_decoder, decoder_from_receiver) =
             RingBuffer::<DataPacket>::new(RINGBUFFER_CAPACITY);
         let (decoder_to_receiver, receiver_from_decoder) =
-            RingBuffer::<SequenceNumber>::new(RINGBUFFER_CAPACITY);
+            RingBuffer::<(SequenceNumber, u8)>::new(RINGBUFFER_CAPACITY);
         let (decoder_to_app, app_from_decoder) = RingBuffer::<Vec<u8>>::new(RINGBUFFER_CAPACITY);
 
         // Start all threads
@@ -137,7 +132,7 @@ impl Sock {
         timer.set_state(
             TimerState::Periodic {
                 current: Duration::from_micros(1), // not 0, TODO: investigate phase-offsetting the threads to minimize latency.
-                interval: DECODER_POLLING_INTERVAL,
+                interval: PRRT_TICK_DURATION,
             },
             SetTimeFlags::Default,
         );
@@ -195,25 +190,30 @@ impl Sock {
 
     /// Receive a packet.
     pub fn receive_with_timeout(&mut self, timeout: Duration) -> Result<Vec<u8>, ReceiveError> {
-        // poll until message receive. TODO: add with_timeout
-        let now = Instant::now();
-        loop {
-            let _count = self.timer.read();
+        if let Ok(res) = self.app_from_decoder.pop() {
+            return Ok(res);
+        } else {
+            // poll until message receive. TODO: add with_timeout
+            let now = Instant::now();
+            loop {
+                let _count = self.timer.read();
 
-            if let Ok(res) = self.app_from_decoder.pop() {
-                return Ok(res);
-            }
-            if now.elapsed() > timeout {
-                return Err(ReceiveError::Timeout);
+                if let Ok(res) = self.app_from_decoder.pop() {
+                    return Ok(res);
+                }
+                if now.elapsed() > timeout {
+                    return Err(ReceiveError::Timeout);
+                }
             }
         }
     }
 
     pub fn send(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
-        let now = Timestamp::now();
+        let prrt_recv_time = Timestamp::now();
+
         match self
             .app_to_controller
-            .push(ControllerMessage::Buffer((bytes.to_vec(), now)))
+            .push(ControllerMessage::Buffer((bytes, prrt_recv_time)))
         {
             Ok(_) => Ok(()),
             Err(e) => Err(Error::new(std::io::ErrorKind::BrokenPipe, e)),

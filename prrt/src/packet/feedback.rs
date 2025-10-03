@@ -7,10 +7,10 @@ use crate::{
 };
 
 pub struct FeedbackPacket {
-    pub bytes: Vec<u8>,
+    pub bytes: [u8; Self::PACKET_HEADER_BYTES],
 }
 
-gen_packet_from!(FeedbackPacket {
+gen_packet_from!(FeedbackPacket(bytes) {
     packet_type: PacketType,
     _pad: Padding<6>, // Field names starting with underscore dont generate accessors.
     ack_sequence_number: SequenceNumber,
@@ -21,7 +21,7 @@ gen_packet_from!(FeedbackPacket {
 impl FeedbackPacket {
     pub fn new() -> Self {
         let mut feedback_packet = Self {
-            bytes: vec![0u8; Self::PACKET_HEADER_BYTES],
+            bytes: [0u8; Self::PACKET_HEADER_BYTES],
         };
         feedback_packet
             .set_packet_type(PacketType::Feedback)
@@ -29,10 +29,10 @@ impl FeedbackPacket {
         feedback_packet
     }
 
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, ()> {
-        if bytes.len() < Self::PACKET_HEADER_BYTES {
-            return Err(()); // Err on invalid size.
-        }
-        Ok(Self { bytes })
+    /// Construct a FeedbackPacket by copying the first Self::PACKET_HEADER_BYTES into a fixed size array.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, ()> {
+        Ok(Self {
+            bytes: bytes.try_into().map_err(|_| ())?,
+        })
     }
 }

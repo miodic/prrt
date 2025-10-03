@@ -1,7 +1,7 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
-    packet::ParityPacket,
+    packet::{ParityPacket, application::ApplicationPacket},
     types::{SequenceNumber, Timestamp},
 };
 
@@ -14,7 +14,12 @@ use mds::CauchyMdsBlockEncoder;
 
 /// Trait for encoding parity shards from source packets
 pub(crate) trait BlockEncoder: Send + Sync {
-    fn encode_shard(&self, idx: u8, source_packets: &[Vec<u8>], max_len: usize) -> Vec<u8>;
+    fn encode_shard(
+        &self,
+        idx: u8,
+        source_packets: &Vec<Arc<ApplicationPacket>>,
+        max_len: usize,
+    ) -> Vec<u8>;
 }
 
 /// Enum containing different encoding strategies
@@ -24,8 +29,13 @@ pub(crate) enum CodeBlockEncoder {
     Binary(BinaryBlockEncoder),
 }
 
-impl BlockEncoder for CodeBlockEncoder {
-    fn encode_shard(&self, idx: u8, source_packets: &[Vec<u8>], max_len: usize) -> Vec<u8> {
+impl CodeBlockEncoder {
+    fn encode_shard(
+        &self,
+        idx: u8,
+        source_packets: &Vec<Arc<ApplicationPacket>>,
+        max_len: usize,
+    ) -> Vec<u8> {
         match self {
             CodeBlockEncoder::Mds(encoder) => encoder.encode_shard(idx, source_packets, max_len),
             CodeBlockEncoder::Binary(encoder) => encoder.encode_shard(idx, source_packets, max_len),
@@ -39,7 +49,7 @@ pub(crate) struct CodeBlock {
     pub k: usize,
     pub np: Vec<u8>,
     np_prefix_sum: Vec<u8>,
-    source_packets: Vec<Vec<u8>>,
+    source_packets: Vec<Arc<ApplicationPacket>>,
     pub max_len: usize,
     pub base_sequence_number: SequenceNumber,
     pub cycle_interval_us: u64,
@@ -79,11 +89,11 @@ impl CodeBlock {
     /// Push a new source packet into the block.
     ///
     /// Returns true if the block is full and ready for encoding.
-    pub fn push(&mut self, source_packet: Vec<u8>) -> bool {
-        self.max_len = self.max_len.max(source_packet.len());
-        self.source_packets.push(source_packet);
+    pub fn push(&mut self, application_data: Arc<ApplicationPacket>) -> bool {
+        self.max_len = self.max_len.max(application_data.len());
+        self.source_packets.push(application_data);
         if self.ready() {
-            // The moment the last source packet is inserted, the 0th cycle starts ticking.
+            // The moment the last source packet is inserted, the 0th cycle starts ticking. TODO: i dont think this is entirely correct.
             self.cycle_start_time = Timestamp::now();
             true
         } else {

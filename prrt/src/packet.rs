@@ -1,9 +1,26 @@
+pub mod application;
+pub mod blockack;
 pub mod feedback;
+pub mod packet_buffer;
 pub mod parity;
-pub mod simpleack;
 pub mod source;
 
 use std::time::Duration;
+
+#[derive(Debug, Clone)]
+pub enum PacketError {
+    TruncatedHeader,
+}
+
+impl std::fmt::Display for PacketError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TruncatedHeader => write!(f, "Packet buffer too small"),
+        }
+    }
+}
+
+impl std::error::Error for PacketError {}
 
 pub trait PacketHeader<const BITS: usize, const BYTES: usize> {
     const BITS: usize = BITS;
@@ -16,9 +33,9 @@ pub trait PacketHeader<const BITS: usize, const BYTES: usize> {
     fn from_be_bytes(bytes: [u8; BYTES]) -> Self;
 }
 
+pub(crate) use blockack::BlockAckPacket;
 pub(crate) use feedback::FeedbackPacket;
 pub(crate) use parity::ParityPacket;
-pub(crate) use simpleack::SimpleAckPacket;
 pub(crate) use source::SourcePacket;
 
 use crate::types::Timestamp;
@@ -31,7 +48,7 @@ pub enum PacketType {
     Feedback = 0,
     Source = 1,
     Parity = 2,
-    SimpleAck = 3,
+    BlockAck = 3,
 }
 
 impl PacketType {
@@ -40,7 +57,7 @@ impl PacketType {
             0 => Ok(Self::Feedback),
             1 => Ok(Self::Source),
             2 => Ok(Self::Parity),
-            3 => Ok(Self::SimpleAck),
+            3 => Ok(Self::BlockAck),
             _ => Err(()),
         }
     }
@@ -58,14 +75,6 @@ impl PacketHeader<2, 1> for PacketType {
     }
 }
 
-#[non_exhaustive]
-pub enum Packet {
-    SourcePacket(SourcePacket),
-    ParityPacket(ParityPacket),
-    FeedbackPacket(FeedbackPacket),
-    SimpleAck(SimpleAckPacket),
-}
-
 pub enum DataPacket {
     SourcePacket(SourcePacket),
     ParityPacket(ParityPacket),
@@ -81,60 +90,6 @@ impl DataPacket {
             }
         }
     }
-}
-
-impl Packet {
-    pub fn from(bytes: Vec<u8>) -> Result<Self, ()> {
-        const SRC: u8 = PacketType::Source as u8;
-        const PAR: u8 = PacketType::Parity as u8;
-        const FEE: u8 = PacketType::Feedback as u8;
-        const ACL: u8 = PacketType::SimpleAck as u8;
-        match bytes[0] & 0b11 {
-            SRC => match SourcePacket::from_bytes(bytes) {
-                Ok(p) => Ok(Packet::SourcePacket(p)),
-                Err(_) => Err(()),
-            },
-            PAR => match ParityPacket::from_bytes(bytes) {
-                Ok(p) => Ok(Packet::ParityPacket(p)),
-                Err(_) => Err(()),
-            },
-            FEE => match FeedbackPacket::from_bytes(bytes) {
-                Ok(p) => Ok(Packet::FeedbackPacket(p)),
-                Err(_) => Err(()),
-            },
-            ACL => match SimpleAckPacket::from_bytes(bytes) {
-                Ok(p) => Ok(Packet::SimpleAck(p)),
-                Err(_) => Err(()),
-            },
-            _ => Err(()),
-        }
-    }
-}
-
-impl AsRef<[u8]> for Packet {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            Packet::SourcePacket(source_packet) => &source_packet.bytes,
-            Packet::ParityPacket(parity_packet) => &parity_packet.bytes,
-            Packet::FeedbackPacket(feedback_packet) => &feedback_packet.bytes,
-            Packet::SimpleAck(simpleack_packet) => &simpleack_packet.bytes,
-        }
-    }
-}
-
-impl AsRef<[u8]> for DataPacket {
-    fn as_ref(&self) -> &[u8] {
-        match self {
-            DataPacket::SourcePacket(source_packet) => &source_packet.bytes,
-            DataPacket::ParityPacket(parity_packet) => &parity_packet.bytes,
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ControllerMessage {
-    Configuration((f64, Duration)),
-    Buffer((Vec<u8>, Timestamp)),
 }
 
 // Generic u8 header
