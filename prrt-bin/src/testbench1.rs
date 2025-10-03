@@ -21,10 +21,10 @@ use udp::Sock;
 use dtls::Sock;
 
 // Configuration
-const DATARATE_GIGABITS_PER_SECOND: f64 = 2.0;
-const PACKET_SIZE: usize = 1400;
+const DATARATE_GIGABITS_PER_SECOND: f64 = 2.5;
+const PACKET_SIZE: usize = 1450;
 const TEST_INTERVAL_NS: u64 = ((PACKET_SIZE * 8) as f64 / DATARATE_GIGABITS_PER_SECOND) as u64;
-const TEST_DURATION_SECS: u64 = 1;
+const TEST_DURATION_SECS: u64 = 10;
 
 fn main() {
     let sender_addr = "127.0.0.1:4820".parse().unwrap();

@@ -14,7 +14,9 @@ gen_packet_from!(FeedbackPacket(bytes) {
     packet_type: PacketType,
     _pad: Padding<6>, // Field names starting with underscore dont generate accessors.
     ack_sequence_number: SequenceNumber,
-    tsecr: Timestamp,
+    t0: Timestamp,
+    t1: Timestamp,
+    t2: Timestamp,
     plr: PaketLossRate,
 });
 
@@ -31,8 +33,11 @@ impl FeedbackPacket {
 
     /// Construct a FeedbackPacket by copying the first Self::PACKET_HEADER_BYTES into a fixed size array.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ()> {
+        if bytes.len() < Self::PACKET_HEADER_BYTES {
+            return Err(());
+        }
         Ok(Self {
-            bytes: bytes.try_into().map_err(|_| ())?,
+            bytes: bytes[..Self::PACKET_HEADER_BYTES].try_into().unwrap(),
         })
     }
 }

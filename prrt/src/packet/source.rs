@@ -3,13 +3,11 @@ use std::sync::Arc;
 use prrt_packet_header_macro::gen_packet_from;
 
 use crate::{
-    constants::MTU,
     model::channel_loss_average_receiver::PaketLossRate,
     packet::{
-        FeedbackPacket, PacketHeader, PacketType, Padding, application::ApplicationPacket,
-        packet_buffer::PacketBuffer,
+        BitFlag, FeedbackPacket, PacketHeader, PacketType, Padding, application::ApplicationPacket,
     },
-    types::{SequenceNumber, Timestamp},
+    types::{ProtocolTime, SequenceNumber, Timestamp},
 };
 
 #[derive(Debug, Clone)]
@@ -20,9 +18,11 @@ pub struct SourcePacket {
 
 gen_packet_from!(SourcePacket(header) {
     packet_type: PacketType,
-    _pad: Padding<6>, // Field names starting with underscore dont generate accessors.
+    _pad: Padding<4>,   // Field names starting with underscore dont generate accessors.
+    asap: BitFlag,      // if set, ignore partial reordering and forward immediatly.
+    desync: BitFlag,    // if set, implies that the deadline cannot be trusted.
     seq: SequenceNumber,
-    tsval: Timestamp,
+    t0: Timestamp,
 });
 
 impl SourcePacket {
@@ -48,7 +48,8 @@ impl SourcePacket {
         feedback
             .set_ack_sequence_number(self.seq().unwrap())
             .unwrap();
-        feedback.set_tsecr(self.tsval().unwrap()).unwrap();
+        feedback.set_t0(self.t0().unwrap()).unwrap();
+        feedback.set_t1(Timestamp::now()).unwrap();
         feedback.set_plr(plr).unwrap();
         feedback
     }
@@ -64,6 +65,10 @@ impl SourcePacket {
 
         source_packet.set_packet_type(PacketType::Source).unwrap();
         source_packet.set_seq(sequence_number).unwrap();
+        if !ProtocolTime::is_sync() {
+            // Clocks are desync -> set asap flag.
+            source_packet.set_desync(BitFlag::ONE).unwrap();
+        }
 
         source_packet
     }

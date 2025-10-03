@@ -19,11 +19,11 @@ impl Default for ChannelRTTAverage {
 
 impl ChannelRTTAverage {
     // Note: No longer needs &mut self due to interior mutability of atomics
-    pub fn update(&self, rtt_sample_micros: TimestampInnerType) {
+    pub fn update(&self, rtt_micros: TimestampInnerType) {
         self.update_count.fetch_add(1, Ordering::Relaxed);
         self.sum
-            .fetch_add(rtt_sample_micros as TimestampInnerType, Ordering::Relaxed);
-        println!("INFO: ChannelRTTAverage {:?}", self.rtt());
+            .fetch_add(rtt_micros as TimestampInnerType, Ordering::Relaxed);
+        //println!("INFO: ChannelRTTAverage {:?}", self.rtt());
     }
 
     pub fn rtt(&self) -> Duration {

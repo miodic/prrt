@@ -1,13 +1,15 @@
 use crate::{
     ChannelLossModelReceiver, ChannelLossModelSender,
     constants::{MTU, PRRT_TICK_DURATION, SOCKET_BATCH_SIZE},
-    model::ChannelDelayModel,
+    model::{ChannelDelayModel, channel_loss_average_receiver::PaketLossRate},
     packet::{
         BlockAckPacket, DataPacket, FeedbackPacket, PacketType, ParityPacket, SourcePacket,
         packet_buffer::PacketBuffer,
     },
     threading::spawn_polling_thread,
-    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp, socket::UnderlyingSock},
+    types::{
+        AtomicSequenceNumberStore, ProtocolTime, SequenceNumber, Timestamp, socket::UnderlyingSock,
+    },
 };
 
 use std::{
@@ -119,16 +121,27 @@ impl Receiver {
                                         FeedbackPacket::from_bytes(buffer.bytes.as_ref())
                                     {
                                         // handle feedback
-                                        let now = Timestamp::now();
-                                        let tsecr = feedback_packet.tsecr().unwrap();
-                                        let rtt = now.micros().wrapping_sub(tsecr.micros());
-                                        let plr = feedback_packet.plr().unwrap();
-                                        let seqn = feedback_packet.ack_sequence_number().unwrap();
+                                        let t3 = Timestamp::now();
+                                        let t0 = feedback_packet.t0().unwrap();
+                                        let t1 = feedback_packet.t1().unwrap();
+                                        let t2 = feedback_packet.t2().unwrap();
 
-                                        // Tell sender that a parity packet of
+                                        let forward_delay: u64 = t0.forward_difference(t1); // t1 - t0
+                                        let backward_delay: u64 = t2.forward_difference(t3); // t3 - t2
+
+                                        let rtt_micros: u64 = forward_delay + backward_delay;
+
+                                        let clock_offset_micros: i64 =
+                                            (forward_delay as i64 - backward_delay as i64) / 2;
+
+                                        let plr: PaketLossRate = feedback_packet.plr().unwrap();
+                                        let seqn: SequenceNumber =
+                                            feedback_packet.ack_sequence_number().unwrap();
+
+                                        ProtocolTime::update(clock_offset_micros, 0, t3.micros());
                                         self.sender_seqn_store.set(seqn.into());
                                         self.sender_loss_model.lock().unwrap().update(plr);
-                                        self.sender_delay_model.update(rtt);
+                                        self.sender_delay_model.update(rtt_micros);
                                     }
                                     // Re-use the buffer
                                     self.receive_buffers.push_back(buffer);
@@ -176,7 +189,7 @@ impl Receiver {
                 &mut self.send_block_ack_queue,
             ) {
                 match e.kind() {
-                    ErrorKind::WouldBlock | ErrorKind::Interrupted => (),
+                    ErrorKind::WouldBlock | ErrorKind::Interrupted => {}
                     _ => {
                         eprintln!("FATAL: Receiver encountered IO error: {e}. Shutting down.");
                         self.terminate.store(true, Ordering::Relaxed);

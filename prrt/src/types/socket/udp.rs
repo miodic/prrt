@@ -38,6 +38,15 @@ impl Sock {
         })
     }
 
+    pub fn receive_batch(
+        &self,
+        buffers: &mut [PacketBuffer; SOCKET_BATCH_SIZE],
+    ) -> Result<(usize, [usize; SOCKET_BATCH_SIZE]), Error> {
+        // Receive a batch from the underlying socket into buffers.
+        self.raw_socket
+            .receive_batched::<PacketBuffer, MTU, SOCKET_BATCH_SIZE>(buffers)
+    }
+
     /// send_packets
     ///
     /// Send source and parity packet
@@ -76,7 +85,7 @@ impl Sock {
             // 1.1. collect headers and payloads of SourcePackets into header_buffer and payload_buffer
             for (i, packet) in source_packets.iter_mut().take(source_count).enumerate() {
                 // Make sure to timestamp outgoing source packets.
-                packet.set_tsval(Timestamp::now()).unwrap();
+                packet.set_t0(Timestamp::now()).unwrap();
                 source_header_buffer[i] = packet.src_and_app_header();
                 source_payload_buffer[i] = packet.payload.payload_slice();
             }
@@ -119,15 +128,6 @@ impl Sock {
         Ok(total_sent)
     }
 
-    pub fn receive_batch(
-        &self,
-        buffers: &mut [PacketBuffer; SOCKET_BATCH_SIZE],
-    ) -> Result<(usize, [usize; SOCKET_BATCH_SIZE]), Error> {
-        // Receive a batch from the underlying socket into buffers.
-        self.raw_socket
-            .receive_batched::<PacketBuffer, MTU, SOCKET_BATCH_SIZE>(buffers)
-    }
-
     pub fn send_feedback(
         &self,
         feedback_packets: &mut VecDeque<FeedbackPacket>,
@@ -151,7 +151,8 @@ impl Sock {
             }
 
             // 1.1. collect FeedbackPackets into combined_messages
-            for (i, packet) in feedback_packets.iter().take(feedback_count).enumerate() {
+            for (i, packet) in feedback_packets.iter_mut().take(feedback_count).enumerate() {
+                packet.set_t2(Timestamp::now()).unwrap();
                 combined_messages[i] = &packet.bytes;
             }
 

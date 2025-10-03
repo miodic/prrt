@@ -45,6 +45,7 @@ pub struct LayeredTimeWheel<T> {
     wheels: [[Vec<(Timestamp, T)>; WHEEL_SLOTS]; LAYERS], // send when current_slot reaches usize
     element_drain_per_step: [usize; LAYERS],
     current_slot: [u8; LAYERS],
+    pub element_count: usize,
 }
 
 impl<T: std::fmt::Debug> LayeredTimeWheel<T> {
@@ -56,6 +57,7 @@ impl<T: std::fmt::Debug> LayeredTimeWheel<T> {
             wheels,
             element_drain_per_step: [0; LAYERS],
             current_slot: [0u8; LAYERS],
+            element_count: 0,
         }
     }
 
@@ -68,6 +70,7 @@ impl<T: std::fmt::Debug> LayeredTimeWheel<T> {
     ///  const slot_2: u64 = 100 * 256; // example slot 25600 is in wheel 1, position 100.  
     ///  const s1_2: u64 = slot_2 >> 8; // = 100
     pub fn insert(&mut self, message: T, deadline: Timestamp) {
+        self.element_count += 1;
         let reference_time = self.previous_advance_time;
         if deadline.is_before(reference_time) {
             // The timewheel will immediately return expired entries, as cleaning the packet store is done at a higher level.
@@ -143,7 +146,9 @@ impl<T: std::fmt::Debug> LayeredTimeWheel<T> {
         // 1. simply prune slot_count slots out of the lowest wheel:
         for slot_offset in 0..slot_count {
             let slot = wheel_0_start_slot.wrapping_add(slot_offset);
-            ret.push(self.wheels[0][slot as usize].drain(..).collect());
+            let expired = self.wheels[0][slot as usize].drain(..).collect::<Vec<_>>();
+            self.element_count -= expired.len();
+            ret.push(expired);
         }
 
         // Wheel 0 is done, we need to update all relevant meta information
@@ -159,6 +164,7 @@ impl<T: std::fmt::Debug> LayeredTimeWheel<T> {
                 // this wheel just crossed a boundary.
                 // 1. empty the current drain slot:
                 while let Some((deadline, message)) = self.wheels[wheel][drain_slot].pop() {
+                    self.element_count -= 1;
                     self.insert(message, deadline);
                 }
                 // set element_drain_per_step for the new drain slot.
@@ -184,6 +190,7 @@ impl<T: std::fmt::Debug> LayeredTimeWheel<T> {
                     };
                 }
                 for (deadline, message) in drained {
+                    self.element_count -= 1;
                     self.insert(message, deadline);
                 }
             }

@@ -79,10 +79,7 @@ impl PacketStore {
         }
     }
 
-    pub fn insert_parity_packet(
-        &mut self,
-        parity_packet: ParityPacket,
-    ) -> Option<(BlockDecoder, Vec<usize>)> {
+    pub fn insert_parity_packet(&mut self, parity_packet: ParityPacket) -> Option<BlockDecoder> {
         // Get block information
         let base_sequence_number: SequenceNumber = parity_packet.base_sequence_number().unwrap();
         let _block_index: u8 = parity_packet.block_index().unwrap().into();
@@ -123,19 +120,13 @@ impl PacketStore {
             let mut insert_result = false;
             // we can decode the block.
             let mut block_decoder = BlockDecoder::new(k.into());
-            let mut open_positions: Vec<usize> = vec![];
             for i in 0..k {
                 let tmp_src_packet: Option<&SourcePacket> = self
                     .source_store
                     .get(&(base_sequence_number).wrapping_add(i as SeqNInnerType));
-                match tmp_src_packet {
-                    Some(sp) => {
-                        insert_result |=
-                            block_decoder.insert_source_packet(sp.application_packet(), i as usize);
-                    }
-                    None => {
-                        open_positions.push(i as usize);
-                    }
+                if let Some(sp) = tmp_src_packet {
+                    insert_result |=
+                        block_decoder.insert_source_packet(sp.application_packet(), i as usize);
                 }
             }
             if let Some(parity_packets) = self.block_store.remove(&base_sequence_number) {
@@ -157,7 +148,7 @@ impl PacketStore {
                 );
                 None
             } else {
-                Some((block_decoder, open_positions))
+                Some(block_decoder)
             }
         } else {
             None

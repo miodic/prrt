@@ -92,8 +92,8 @@ pub fn pin_thread(name: &str) {
         ("PRRT-controller", 0),
         ("PRRT-sender", 1),
         ("PRRT-encoder", 2),
-        ("PRRT-receiver", 3),
-        ("PRRT-decoder", 4),
+        ("PRRT-receiver", 9),
+        ("PRRT-decoder", 11),
     ];
 
     // Look up CPU core for this thread

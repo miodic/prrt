@@ -30,8 +30,11 @@ impl BlockAckPacket {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, ()> {
+        if bytes.len() < Self::PACKET_HEADER_BYTES {
+            return Err(());
+        }
         Ok(Self {
-            bytes: bytes.try_into().map_err(|_| ())?,
+            bytes: bytes[..Self::PACKET_HEADER_BYTES].try_into().unwrap(),
         })
     }
 }

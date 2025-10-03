@@ -79,18 +79,6 @@ pub enum DataPacket {
     SourcePacket(SourcePacket),
     ParityPacket(ParityPacket),
 }
-impl DataPacket {
-    pub fn timestamp_now(&mut self) {
-        match self {
-            DataPacket::SourcePacket(source_packet) => {
-                source_packet.set_tsval(Timestamp::now()).unwrap()
-            }
-            DataPacket::ParityPacket(parity_packet) => {
-                parity_packet.set_tsval(Timestamp::now()).unwrap()
-            }
-        }
-    }
-}
 
 // Generic u8 header
 #[derive(Debug)]
@@ -166,8 +154,17 @@ impl<const BITS: usize> PacketHeader<BITS, 0> for Padding<BITS> {
 }
 
 #[derive(Clone, Copy)]
-struct BitFlag {
+pub struct BitFlag {
     pub value: u8,
+}
+
+impl BitFlag {
+    pub const ZERO: BitFlag = BitFlag { value: 0 };
+    pub const ONE: BitFlag = BitFlag { value: 1 };
+
+    pub fn is_set(&self) -> bool {
+        self.value != 0
+    }
 }
 
 impl PacketHeader<1, { 1usize.div_ceil(8) }> for BitFlag {

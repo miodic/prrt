@@ -1,9 +1,6 @@
-use std::{
-    ops::{Index, IndexMut},
-    sync::Arc,
-};
+use std::{ops::Index, sync::Arc};
 
-use crate::packet::{ParityPacket, SourcePacket, application::ApplicationPacket};
+use crate::packet::{ParityPacket, application::ApplicationPacket};
 
 // Raw access to the underlying math
 use gf_block_coder::matrix::*;

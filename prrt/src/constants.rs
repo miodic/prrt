@@ -2,14 +2,14 @@ use std::time::Duration;
 
 pub(crate) const OS_THREAD_PRIORITY: u8 = 95;
 
-pub(crate) const PRRT_TICK_DURATION_MICROS: u64 = 10;
+pub(crate) const PRRT_TICK_DURATION_MICROS: u64 = 40;
 pub(crate) const PRRT_TICK_DURATION: Duration = Duration::from_micros(PRRT_TICK_DURATION_MICROS);
 
 pub(crate) const PRRT_DEADLINE_BUFFER: Duration =
     Duration::from_micros(PRRT_TICK_DURATION_MICROS * 4);
 
 // TODO: investigate this parameter !!!! it is quite sensitive.
-pub(crate) const RINGBUFFER_CAPACITY: usize = 128 * PRRT_TICK_DURATION_MICROS as usize;
+pub(crate) const RINGBUFFER_CAPACITY: usize = 8 * PRRT_TICK_DURATION_MICROS as usize;
 
 pub(crate) const MTU: usize = 1500;
 pub(crate) const SOCKET_BATCH_SIZE: usize = 32;

@@ -7,7 +7,10 @@ use crate::{
     packet::{application::ApplicationPacket, source::SourcePacket},
     sender::SourcePacketOrBlock,
     threading::spawn_polling_thread,
-    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp},
+    types::{
+        AtomicSequenceNumberStore, ProtocolTime, SequenceNumber, Timestamp,
+        timestamp::TimestampInnerType,
+    },
 };
 
 use crate::model::application_datarate::{ApplicationDatarateModel, SourceDataRateModel};
@@ -100,7 +103,10 @@ impl Controller {
                         // TODO: maintain active SeqN window, clean expired sender_seqn_store ranges.
 
                         // 1. construct both the relevant packet types.
-                        let deadline = app_send_time + self.target_delay.as_micros() as u64;
+                        // deadline must be relative to receiver time, meaning we need to add the offset to it.
+                        let deadline = app_send_time
+                            + (self.target_delay.as_micros() as TimestampInnerType)
+                                .wrapping_add_signed(ProtocolTime::clock_offset());
                         let application_packet: Arc<ApplicationPacket> =
                             Arc::new(ApplicationPacket::new(payload, deadline));
                         let source_packet: SourcePacket = SourcePacket::new(

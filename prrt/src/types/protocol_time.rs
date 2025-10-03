@@ -11,7 +11,7 @@ impl ProtocolTime {
     #[inline(always)]
     pub fn now() -> u64 {
         // TODO: make this feature-controllable
-        Self::now_with_offset_and_drift()
+        Self::now_raw()
     }
 
     #[inline(always)]
@@ -22,6 +22,10 @@ impl ProtocolTime {
             let ts = ts.assume_init();
             (ts.tv_sec as u64 * 1_000_000) + (ts.tv_nsec as u64 / 1_000)
         }
+    }
+
+    pub fn clock_offset() -> i64 {
+        CLOCK_OFFSET.load(Ordering::Relaxed)
     }
 
     #[inline(always)]
@@ -46,6 +50,10 @@ impl ProtocolTime {
         monotonic_microseconds
             .wrapping_add_signed(offset_correction)
             .wrapping_add_signed(drift_correction)
+    }
+
+    pub fn is_sync() -> bool {
+        LAST_SYNC_TIME.load(Ordering::Relaxed) != 0
     }
 
     pub fn update(offset: i64, drift_rate: i64, sync_time: u64) {
