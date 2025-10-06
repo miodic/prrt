@@ -1,0 +1,183 @@
+use crate::constants::PRRT_TICK_DURATION_MICROS;
+use crate::controller::ControllerTracing;
+use crate::decoder::DecoderTracing;
+use crate::encoder::EncoderTracing;
+use crate::receiver::ReceiverTracing;
+use crate::sender::SenderTracing;
+
+pub struct Traces {
+    pub receiver: ReceiverTracing,
+    pub sender: SenderTracing,
+    pub controller: ControllerTracing,
+    pub encoder: EncoderTracing,
+    pub decoder: DecoderTracing,
+}
+
+impl Traces {
+    pub fn new(
+        receiver: ReceiverTracing,
+        sender: SenderTracing,
+        controller: ControllerTracing,
+        encoder: EncoderTracing,
+        decoder: DecoderTracing,
+    ) -> Self {
+        Self {
+            receiver,
+            sender,
+            controller,
+            encoder,
+            decoder,
+        }
+    }
+
+    pub fn print_stats(&self) {
+        println!("PRRT Socket Stats:");
+        // Controller
+        if let Some(stats) = Self::compute_task_stats(
+            self.controller.task_start.get(),
+            self.controller.task_end.get(),
+            &self.controller.thread_name,
+        ) {
+            let drops = Self::count_controller_drops(&self.controller);
+            Self::print_thread_stats(&self.controller.thread_name, &stats, drops);
+        }
+        // Sender
+        if let Some(stats) = Self::compute_task_stats(
+            self.sender.task_start.get(),
+            self.sender.task_end.get(),
+            &self.sender.thread_name,
+        ) {
+            let drops = Self::count_sender_drops(&self.sender);
+            Self::print_thread_stats(&self.sender.thread_name, &stats, drops);
+        }
+        // encoder
+        if let Some(stats) = Self::compute_task_stats(
+            self.encoder.task_start.get(),
+            self.encoder.task_end.get(),
+            &self.encoder.thread_name,
+        ) {
+            let drops = Self::count_encoder_drops(&self.encoder);
+            Self::print_thread_stats(&self.encoder.thread_name, &stats, drops);
+        }
+        // receiver
+        if let Some(stats) = Self::compute_task_stats(
+            self.receiver.task_start.get(),
+            self.receiver.task_end.get(),
+            &self.receiver.thread_name,
+        ) {
+            let drops = Self::count_receiver_drops(&self.receiver);
+            Self::print_thread_stats(&self.receiver.thread_name, &stats, drops);
+        }
+        // Decoder
+        if let Some(stats) = Self::compute_task_stats(
+            self.decoder.task_start.get(),
+            self.decoder.task_end.get(),
+            &self.decoder.thread_name,
+        ) {
+            let drops = Self::count_decoder_drops(&self.decoder);
+            Self::print_thread_stats(&self.decoder.thread_name, &stats, drops);
+        }
+    }
+
+    // Example implementations for drop counting
+    fn count_receiver_drops(tracing: &ReceiverTracing) -> usize {
+        tracing.receiver_to_decoder_source_drops.get().len()
+            + tracing.receiver_to_decoder_parity_drops.get().len()
+    }
+    fn count_sender_drops(tracing: &SenderTracing) -> usize {
+        tracing.sender_to_encoder_drops.get().len()
+    }
+    fn count_controller_drops(tracing: &ControllerTracing) -> usize {
+        tracing.controller_to_sender_sp_drops.get().len()
+            + tracing.controller_to_sender_block_drops.get().len()
+    }
+    fn count_encoder_drops(tracing: &EncoderTracing) -> usize {
+        tracing.encoder_to_sender_drops.get().len()
+    }
+    fn count_decoder_drops(tracing: &DecoderTracing) -> usize {
+        tracing.decoder_to_app_drops.get().len() + tracing.decoder_to_receiver_drops.get().len()
+    }
+
+    fn compute_task_stats(starts: &[u64], ends: &[u64], thread_name: &str) -> Option<TaskStats> {
+        let count = starts.len().min(ends.len());
+        if count == 0 {
+            println!("Warning: No task data for thread '{}'", thread_name);
+            return None;
+        }
+
+        let mut durations: Vec<u64> = starts
+            .iter()
+            .zip(ends.iter())
+            .take(count)
+            .map(|(start, end)| end.saturating_sub(*start))
+            .collect();
+
+        if durations.is_empty() {
+            return None;
+        }
+
+        let sum: u64 = durations.iter().sum();
+        let mean = sum as f64 / durations.len() as f64;
+
+        let variance: f64 = durations
+            .iter()
+            .map(|&d| {
+                let diff = d as f64 - mean;
+                diff * diff
+            })
+            .sum::<f64>()
+            / durations.len() as f64;
+        let std_dev = variance.sqrt();
+
+        durations.sort_unstable();
+        let p99 = Self::percentile(&durations, 99.0);
+
+        Some(TaskStats {
+            mean,
+            std_dev,
+            p99,
+            count,
+        })
+    }
+
+    fn percentile(sorted_data: &[u64], pct: f64) -> u64 {
+        if sorted_data.is_empty() {
+            return 0;
+        }
+
+        let len = sorted_data.len();
+        if len == 1 {
+            return sorted_data[0];
+        }
+
+        let rank = (pct / 100.0) * (len - 1) as f64;
+        let lower_idx = rank.floor() as usize;
+        let upper_idx = rank.ceil() as usize;
+        let fraction = rank - rank.floor();
+
+        let lower = sorted_data[lower_idx] as f64;
+        let upper = sorted_data[upper_idx] as f64;
+
+        (lower + (upper - lower) * fraction) as u64
+    }
+
+    fn print_thread_stats(thread_name: &str, stats: &TaskStats, drop_count: usize) {
+        println!(
+            "{}\tSamples: {}, duty={: >6.2}% | Mean={:.2}µs | Std-dev={:.2}µs | 99%={:.2} µs | Drops={}",
+            thread_name,
+            stats.count,
+            stats.mean / 10.0 / PRRT_TICK_DURATION_MICROS as f64,
+            stats.mean / 1000.0,
+            stats.std_dev / 1000.0,
+            stats.p99 as f64 / 1000.0,
+            drop_count
+        );
+    }
+}
+
+struct TaskStats {
+    mean: f64,
+    std_dev: f64,
+    p99: u64,
+    count: usize,
+}

@@ -11,16 +11,26 @@ impl ProtocolTime {
     #[inline(always)]
     pub fn now() -> u64 {
         // TODO: make this feature-controllable
-        Self::now_raw()
+        Self::now_raw_micros()
     }
 
     #[inline(always)]
-    pub fn now_raw() -> u64 {
+    pub fn now_raw_micros() -> u64 {
         let mut ts = std::mem::MaybeUninit::uninit();
         unsafe {
             libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr());
             let ts = ts.assume_init();
             (ts.tv_sec as u64 * 1_000_000) + (ts.tv_nsec as u64 / 1_000)
+        }
+    }
+
+    #[inline(always)]
+    pub fn now_raw_nanos() -> u64 {
+        let mut ts = std::mem::MaybeUninit::uninit();
+        unsafe {
+            libc::clock_gettime(libc::CLOCK_MONOTONIC, ts.as_mut_ptr());
+            let ts = ts.assume_init();
+            (ts.tv_sec as u64 * 1_000_000_000) + (ts.tv_nsec as u64)
         }
     }
 
@@ -30,7 +40,7 @@ impl ProtocolTime {
 
     #[inline(always)]
     pub fn now_with_offset() -> u64 {
-        let monotonic_microseconds: u64 = ProtocolTime::now_raw();
+        let monotonic_microseconds: u64 = ProtocolTime::now_raw_micros();
 
         let offset_correction: i64 = CLOCK_OFFSET.load(Ordering::Relaxed);
         monotonic_microseconds.wrapping_add_signed(offset_correction)
@@ -38,7 +48,7 @@ impl ProtocolTime {
 
     #[inline(always)]
     pub fn now_with_offset_and_drift() -> u64 {
-        let monotonic_microseconds: u64 = ProtocolTime::now_raw();
+        let monotonic_microseconds: u64 = ProtocolTime::now_raw_micros();
 
         let offset_correction: i64 = CLOCK_OFFSET.load(Ordering::Relaxed);
 

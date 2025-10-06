@@ -1,6 +1,3 @@
-// Safe wrapper around underlying UDP socket
-// Converts SourcePacket and ParityPacket to slice arrays (100% safe code)
-
 use std::collections::VecDeque;
 use std::io::Error;
 use std::net::SocketAddr;
@@ -11,10 +8,13 @@ use crate::{
         BlockAckPacket, FeedbackPacket, ParityPacket, SourcePacket, application::ApplicationPacket,
         packet_buffer::PacketBuffer,
     },
-    types::Timestamp,
+    receiver::ReceiverTracing,
+    sender::SenderTracing,
+    types::{ProtocolTime, Timestamp},
 };
 use udp::Sock as underlyingUdpSocket;
 
+// Safe wrapper around underlying UDP socket
 pub struct Sock {
     raw_socket: underlyingUdpSocket,
 }
@@ -49,13 +49,14 @@ impl Sock {
 
     /// send_packets
     ///
-    /// Send source and parity packet
+    /// Send source and parity packets with tracing
     ///
     /// TODO: we could use GSO to optimize sending packets of the same length (i.e. parity packets of a block).
     pub fn send_packets(
         &self,
         source_packets: &mut VecDeque<SourcePacket>,
         parity_packets: &mut VecDeque<ParityPacket>,
+        tracing: &mut SenderTracing,
     ) -> Result<usize, Error> {
         let mut total_sent = 0;
 
@@ -113,9 +114,29 @@ impl Sock {
                     parity_slice,
                 )?;
 
-            // 3. Track what we did send and remove it from stores.
+            // 3. Track what we did send and record timestamps
+            let send_time = ProtocolTime::now_raw_nanos();
             let packets_sent = source_sent + parity_sent;
             total_sent += packets_sent;
+
+            // Record timestamps for sent source packets
+            for packet in source_packets.iter().take(source_sent) {
+                tracing
+                    .source_packet_send
+                    .record((send_time, packet.seq().unwrap()));
+            }
+
+            // Record timestamps for sent parity packets
+            for packet in parity_packets.iter().take(parity_sent) {
+                tracing.parity_packet_send.record((
+                    send_time,
+                    packet.base_sequence_number().unwrap(),
+                    packet.block_k().unwrap().into(),
+                    packet.block_index().unwrap().into(),
+                ));
+            }
+
+            // Now drain the sent packets
             source_packets.drain(0..source_sent);
             parity_packets.drain(0..parity_sent);
 
@@ -132,6 +153,7 @@ impl Sock {
         &self,
         feedback_packets: &mut VecDeque<FeedbackPacket>,
         block_ack_packets: &mut VecDeque<BlockAckPacket>,
+        tracing: &mut ReceiverTracing,
     ) -> Result<usize, Error> {
         let mut total_sent = 0;
 
@@ -171,13 +193,31 @@ impl Sock {
                     combined_slice,
                 )?;
 
-            // 3. Track what we sent and remove from stores
+            // 3. Track what we sent and record timestamps
+            let send_time = ProtocolTime::now_raw_nanos();
             total_sent += packets_sent;
 
             // Determine how many of each type were sent
             let feedback_sent = feedback_count.min(packets_sent);
             let block_ack_sent = packets_sent.saturating_sub(feedback_count);
 
+            // Record timestamps for sent feedback packets
+            for packet in feedback_packets.iter().take(feedback_sent) {
+                tracing
+                    .feedback_packet_send
+                    .record((send_time, packet.ack_sequence_number().unwrap()));
+            }
+
+            // Record timestamps for sent block acknowledgment packets
+            for packet in block_ack_packets.iter().take(block_ack_sent) {
+                tracing.block_ack_packet_send.record((
+                    send_time,
+                    packet.ack_sequence_number().unwrap(),
+                    packet.k().unwrap().into(),
+                ));
+            }
+
+            // Now drain the sent packets
             feedback_packets.drain(0..feedback_sent);
             block_ack_packets.drain(0..block_ack_sent);
 

@@ -1,14 +1,25 @@
-use std::{sync::Arc, thread::JoinHandle};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+};
 
 use rtrb::{Consumer, Producer};
 
 use crate::{
-    constants::{PRRT_DEADLINE_BUFFER, PRRT_TICK_DURATION, PRRT_TICK_DURATION_MICROS},
+    constants::{
+        PRRT_DEADLINE_BUFFER, PRRT_TICK_DURATION, PRRT_TICK_DURATION_MICROS,
+        TRACE_BUFFER_SIZE_PARITY_MESSAGES, TRACE_BUFFER_SIZE_POLLING,
+        TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
+    },
     decoder::packet_store::PacketStore,
+    impl_tracer,
     packet::{BitFlag, DataPacket, SourcePacket},
-    threading::spawn_polling_thread,
+    threading::spawn_thread_with_timer,
     types::{
-        LayeredTimeWheel, SequenceNumber, Timestamp, sequence_number::SeqNInnerType,
+        LayeredTimeWheel, ProtocolTime, SequenceNumber, Timestamp, sequence_number::SeqNInnerType,
         timestamp::TimestampInnerType,
     },
 };
@@ -16,10 +27,22 @@ use crate::{
 mod block_decoder;
 mod packet_store;
 
+impl_tracer!(DecoderTracing {
+    task_start: u64 = TRACE_BUFFER_SIZE_POLLING,
+    task_end: u64 = TRACE_BUFFER_SIZE_POLLING,
+    source_packet_received: (u64, SequenceNumber) = TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
+    source_packet_delivered: (u64, SequenceNumber) = TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
+    parity_packet_received: (u64, SequenceNumber, u8) = TRACE_BUFFER_SIZE_PARITY_MESSAGES, // ts, base_seqn, k
+    timewheel_advance_start: u64 = TRACE_BUFFER_SIZE_POLLING,
+    timewheel_advance_end: u64 = TRACE_BUFFER_SIZE_POLLING,
+    decoder_to_app_drops: (u64, SequenceNumber) = TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
+    decoder_to_receiver_drops: (u64, SequenceNumber) = TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
+});
+
 #[derive(Debug)]
 enum SeqnOrPayload {
     SeqN(SequenceNumber),
-    Payload(Vec<u8>),
+    Payload((Vec<u8>, SequenceNumber)),
 }
 
 pub struct Decoder {
@@ -28,6 +51,8 @@ pub struct Decoder {
     decoder_to_app: Producer<Vec<u8>>,
     timewheel: LayeredTimeWheel<SeqnOrPayload>,
     packet_store: PacketStore,
+
+    tracing: DecoderTracing,
 }
 
 impl Decoder {
@@ -42,15 +67,24 @@ impl Decoder {
             decoder_to_app,
             timewheel: LayeredTimeWheel::new(),
             packet_store: PacketStore::new(),
+
+            tracing: DecoderTracing::new("PRRT-decoder"),
         }
     }
 
     fn forward_to_applicaton(&mut self, source_packet: SourcePacket) {
+        let source_seqn = source_packet.seq().unwrap();
         match Arc::try_unwrap(source_packet.payload) {
             Ok(application_packet) => {
                 // We took ownership -> forward the application payload.
                 if let Err(_) = self.decoder_to_app.push(application_packet.payload()) {
-                    eprintln!("WARN: decoder_to_app full, dropping packet");
+                    self.tracing
+                        .decoder_to_app_drops
+                        .record((ProtocolTime::now_raw_nanos(), source_seqn));
+                } else {
+                    self.tracing
+                        .source_packet_delivered
+                        .record((ProtocolTime::now_raw_nanos(), source_seqn));
                 }
             }
             Err(shared_application_packet) => {
@@ -59,123 +93,188 @@ impl Decoder {
                     .decoder_to_app
                     .push(shared_application_packet.payload_slice().to_vec())
                 {
-                    eprintln!("WARN: decoder_to_app full, dropping packet");
+                    self.tracing
+                        .decoder_to_app_drops
+                        .record((ProtocolTime::now_raw_nanos(), source_seqn));
+                } else {
+                    self.tracing
+                        .source_packet_delivered
+                        .record((ProtocolTime::now_raw_nanos(), source_seqn));
                 }
             }
         }
     }
 
-    pub fn run(mut self) -> JoinHandle<()> {
-        spawn_polling_thread("PRRT-decoder", PRRT_TICK_DURATION, move || {
-            // 1. Manage internal timewheel
-            let expired = self.timewheel.advance().into_iter().flatten();
-            for (_deadline, seqn_or_payload) in expired {
-                match seqn_or_payload {
-                    SeqnOrPayload::SeqN(sequence_number) => {
-                        if let Some(source_packet) =
-                            self.packet_store.remove_source_packet(sequence_number)
-                        {
-                            // Only clean up if we can trust the deadline.
-                            if !source_packet.desync().unwrap().is_set() {
-                                self.packet_store.prune(source_packet.seq().unwrap());
-                            }
-                            // Only deliver if we havent done so yet. (ASAP already sent cloned source immediately)
-                            if !source_packet.asap().unwrap().is_set() {
-                                self.forward_to_applicaton(source_packet);
-                            }
+    fn task(&mut self, terminate: &Arc<AtomicBool>) {
+        // 1. Manage internal timewheel
+        self.tracing
+            .timewheel_advance_start
+            .record(ProtocolTime::now_raw_nanos());
+        let expired = self.timewheel.advance().into_iter().flatten();
+        self.tracing
+            .timewheel_advance_end
+            .record(ProtocolTime::now_raw_nanos());
+
+        for (_deadline, seqn_or_payload) in expired {
+            match seqn_or_payload {
+                SeqnOrPayload::SeqN(sequence_number) => {
+                    if let Some(source_packet) =
+                        self.packet_store.remove_source_packet(sequence_number)
+                    {
+                        // Only clean up if we can trust the deadline.
+                        if !source_packet.desync().unwrap().is_set() {
+                            self.packet_store.prune(source_packet.seq().unwrap());
+                        }
+                        // Only deliver if we havent done so yet. (ASAP already sent cloned source immediately)
+                        if !source_packet.asap().unwrap().is_set() {
+                            self.forward_to_applicaton(source_packet);
                         }
                     }
-                    SeqnOrPayload::Payload(payload) => {
-                        self.decoder_to_app.push(payload).unwrap();
+                }
+                SeqnOrPayload::Payload((payload, sequence_number)) => {
+                    if let Err(_) = self.decoder_to_app.push(payload) {
+                        self.tracing
+                            .decoder_to_app_drops
+                            .record((ProtocolTime::now_raw_nanos(), sequence_number));
+                    } else {
+                        self.tracing
+                            .source_packet_delivered
+                            .record((ProtocolTime::now_raw_nanos(), sequence_number));
                     }
                 }
             }
+        }
 
-            // 2. See if we received new packets
-            while let Ok(dp) = self.decoder_from_receiver.pop() {
-                match dp {
-                    DataPacket::SourcePacket(mut source_packet) => {
-                        // Process incoming source packet.
-                        let desync: BitFlag = source_packet.desync().unwrap();
-                        let asap: BitFlag = source_packet.asap().unwrap();
-                        let seq = source_packet.seq().unwrap();
-                        let mut deadline = source_packet.payload.deadline().unwrap()
-                            - PRRT_DEADLINE_BUFFER.as_micros() as TimestampInnerType;
+        // 2. See if we received new packets
+        while let Ok(dp) = self.decoder_from_receiver.pop() {
+            match dp {
+                DataPacket::SourcePacket(mut source_packet) => {
+                    // Process incoming source packet.
+                    let desync: BitFlag = source_packet.desync().unwrap();
+                    let asap: BitFlag = source_packet.asap().unwrap();
+                    let seq = source_packet.seq().unwrap();
+                    let mut deadline = source_packet.payload.deadline().unwrap()
+                        - PRRT_DEADLINE_BUFFER.as_micros() as TimestampInnerType;
 
-                        match (desync.is_set(), asap.is_set()) {
-                            (true, _) => {
-                                // Desync
-                                // We cannot trust the deadline, meaning we fabricate one.
-                                deadline = Timestamp::now()
-                                    + PRRT_TICK_DURATION_MICROS as TimestampInnerType;
-                                // update the deadline of this packet.
-                                let mut application_packet =
-                                    Arc::try_unwrap(source_packet.payload).unwrap();
-                                application_packet.set_deadline(deadline).unwrap();
-                                source_packet.payload = Arc::from(application_packet);
-                                self.timewheel.insert(SeqnOrPayload::SeqN(seq), deadline);
-                                self.packet_store.insert_source_packet(source_packet);
-                            }
-                            (false, true) => {
-                                // ASAP
-                                // We clone the packet, and both insert it into the source store AND immediately forward it.
-                                // This implies, that when the scheduled time comes for this packet, it gets ignored.
-                                let cloned_source_packet = source_packet.clone();
-                                self.forward_to_applicaton(cloned_source_packet);
+                    self.tracing
+                        .source_packet_received
+                        .record((ProtocolTime::now_raw_nanos(), seq));
 
-                                self.timewheel.insert(SeqnOrPayload::SeqN(seq), deadline);
-                                self.packet_store.insert_source_packet(source_packet);
-                            }
-                            (false, false) => {
-                                // default.
-                                // insert into stores
-                                self.timewheel.insert(SeqnOrPayload::SeqN(seq), deadline);
-                                self.packet_store.insert_source_packet(source_packet);
-                            }
-                        };
-                    }
-                    DataPacket::ParityPacket(parity_packet) => {
-                        // Process new parity packet.
-                        let base_sequence_number = parity_packet.base_sequence_number().unwrap();
-                        let k: u8 = parity_packet.block_k().unwrap().into();
+                    match (desync.is_set(), asap.is_set()) {
+                        (true, _) => {
+                            // Desync
+                            // We cannot trust the deadline, meaning we fabricate one.
+                            deadline =
+                                Timestamp::now() + PRRT_TICK_DURATION_MICROS as TimestampInnerType;
+                            // update the deadline of this packet.
+                            let mut application_packet =
+                                Arc::try_unwrap(source_packet.payload).unwrap();
+                            application_packet.set_deadline(deadline).unwrap();
+                            source_packet.payload = Arc::from(application_packet);
+                            self.timewheel.insert(SeqnOrPayload::SeqN(seq), deadline);
+                            self.packet_store.insert_source_packet(source_packet);
+                        }
+                        (false, true) => {
+                            // ASAP
+                            // We clone the packet, and both insert it into the source store AND immediately forward it.
+                            // This implies, that when the scheduled time comes for this packet, it gets ignored.
+                            let cloned_source_packet = source_packet.clone();
+                            self.tracing
+                                .source_packet_delivered
+                                .record((ProtocolTime::now_raw_nanos(), seq));
+                            self.forward_to_applicaton(cloned_source_packet);
 
-                        if let Some(block_decoder) =
-                            self.packet_store.insert_parity_packet(parity_packet)
-                        {
-                            // Decode
-                            if let Ok(decoded) = block_decoder.decode() {
-                                // 1. enqueue decoded packet into the timewheel.
-                                decoded.into_iter().for_each(|(idx, application_packet)| {
-                                    let sequence_number =
-                                        base_sequence_number.wrapping_add(idx as SeqNInnerType);
-                                    println!("Decoder decoded seq {sequence_number}");
+                            self.timewheel.insert(SeqnOrPayload::SeqN(seq), deadline);
+                            self.packet_store.insert_source_packet(source_packet);
+                        }
+                        (false, false) => {
+                            // default.
+                            // insert into stores
+                            self.timewheel.insert(SeqnOrPayload::SeqN(seq), deadline);
+                            self.packet_store.insert_source_packet(source_packet);
+                        }
+                    };
+                }
+                DataPacket::ParityPacket(parity_packet) => {
+                    // Process new parity packet.
+                    let base_sequence_number = parity_packet.base_sequence_number().unwrap();
+                    let k: u8 = parity_packet.block_k().unwrap().into();
 
-                                    let deadline: Timestamp =
-                                        application_packet.deadline().unwrap();
-                                    let payload: Vec<u8> = application_packet.payload(); // This is a No-Op, since payload_start is 0 by construction.
-                                    self.timewheel.insert(
-                                        SeqnOrPayload::Payload(payload),
-                                        deadline
-                                            - PRRT_DEADLINE_BUFFER.as_micros()
-                                                as TimestampInnerType,
-                                    );
+                    self.tracing.parity_packet_received.record((
+                        ProtocolTime::now_raw_nanos(),
+                        base_sequence_number,
+                        k,
+                    ));
+
+                    if let Some(block_decoder) =
+                        self.packet_store.insert_parity_packet(parity_packet)
+                    {
+                        // Decode
+                        if let Ok(decoded) = block_decoder.decode() {
+                            // 1. enqueue decoded packet into the timewheel.
+                            decoded.into_iter().for_each(|(idx, application_packet)| {
+                                let sequence_number =
+                                    base_sequence_number.wrapping_add(idx as SeqNInnerType);
+                                println!("Decoder decoded seq {sequence_number}");
+
+                                let deadline: Timestamp = application_packet.deadline().unwrap();
+                                let payload: Vec<u8> = application_packet.payload(); // This is a No-Op, since payload_start is 0 by construction.
+                                self.timewheel.insert(
+                                    SeqnOrPayload::Payload((payload, sequence_number)),
+                                    deadline
+                                        - PRRT_DEADLINE_BUFFER.as_micros() as TimestampInnerType,
+                                );
+                            });
+                            // 2. Tell receiver to ack the block.
+                            self.decoder_to_receiver
+                                .push((base_sequence_number, k.into()))
+                                .unwrap_or_else(|_e| {
+                                    self.tracing.decoder_to_receiver_drops.record((
+                                        ProtocolTime::now_raw_nanos(),
+                                        base_sequence_number,
+                                    ));
                                 });
-                                // 2. Tell receiver to ack the block.
-                                self.decoder_to_receiver.push((base_sequence_number, k.into())).unwrap_or_else(|e| {
-                                    eprintln!(
-                                        "ERROR DECODER: decoder_to_receiver ring-buffer full, dropping block ack base-seq={base_sequence_number},k={k}  acknowledgement: {e}", 
-                                    )
-                                });
-                            } else {
-                                eprintln!("WARN: decoder failed");
-                            }
-                        };
-                    }
-                };
+                        } else {
+                            eprintln!("WARN: decoder failed");
+                        }
+                    };
+                }
+            };
+        }
+
+        // 3. If any of the channels is abandoned, terminate the socket.
+        if self.decoder_from_receiver.is_abandoned()
+            || self.decoder_to_app.is_abandoned()
+            || self.decoder_to_receiver.is_abandoned()
+        {
+            terminate.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn run(mut self, terminate: Arc<AtomicBool>) -> JoinHandle<DecoderTracing> {
+        spawn_thread_with_timer("PRRT-decoder", PRRT_TICK_DURATION, move |timer| {
+            // Main polling loop - controlled by Decoder
+            loop {
+                // Wait for next tick
+                let _count = timer.read();
+
+                // Execute task with tracing
+                self.tracing
+                    .task_start
+                    .record(ProtocolTime::now_raw_nanos());
+
+                self.task(&terminate);
+
+                self.tracing.task_end.record(ProtocolTime::now_raw_nanos());
+
+                if terminate.load(Ordering::Relaxed) {
+                    // Thread is shutting down.
+                    break;
+                }
             }
 
-            // We stop the thread if the sender dropped the channel. (propagate failure upwards)
-            !self.decoder_from_receiver.is_abandoned()
+            // Return tracing data
+            self.tracing
         })
     }
 }

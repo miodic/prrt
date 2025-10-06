@@ -102,8 +102,6 @@ impl CodeBlock {
     }
 
     /// Encode a specific shard
-    ///
-    /// TODO: this is horrible performance.
     pub fn encode_shard(&self, idx: u8) -> ParityPacket {
         let parity_shard = self
             .encoder

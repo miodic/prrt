@@ -81,9 +81,8 @@ fn main() {
     println!("Sending packets...");
 
     while Instant::now() < end_time {
-        if sender.send(message.clone()).is_ok() {
-            sent_count += 1;
-        }
+        sender.send(message.clone());
+        sent_count += 1;
 
         // Busy-loop for precise timing
         if TEST_INTERVAL_NS > 0 {

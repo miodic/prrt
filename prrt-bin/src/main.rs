@@ -114,7 +114,7 @@ fn main() {
         let message_content = format!("{}|{:03}|{}", base_message, i, send_timestamp_ns);
         let bytes = message_content.as_bytes().to_vec();
 
-        sender.send(bytes.clone()).expect("Failed to send message!");
+        sender.send(bytes.clone());
 
         println!(
             "APP Send     {}: Index {:03}, Timestamp: {} ns, Size: {} bytes",

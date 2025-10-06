@@ -5,8 +5,6 @@ pub mod packet_buffer;
 pub mod parity;
 pub mod source;
 
-use std::time::Duration;
-
 #[derive(Debug, Clone)]
 pub enum PacketError {
     TruncatedHeader,
@@ -37,8 +35,6 @@ pub(crate) use blockack::BlockAckPacket;
 pub(crate) use feedback::FeedbackPacket;
 pub(crate) use parity::ParityPacket;
 pub(crate) use source::SourcePacket;
-
-use crate::types::Timestamp;
 
 /// PacketType defines the different types of packets in PRRT.
 /// There should be at most 4 types, as this should serialize to 2 bits.

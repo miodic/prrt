@@ -1,6 +1,8 @@
+// threading.rs
+
 use std::{
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use thread_priority::{ThreadPriority, ThreadPriorityValue, set_current_thread_priority};
@@ -8,60 +10,40 @@ use timerfd::{SetTimeFlags, TimerFd, TimerState};
 
 use crate::constants::OS_THREAD_PRIORITY;
 
-/// Spawn a thread that executes a task at a regular interval.
+/// Spawn a thread with timer, priority, and pinning configured.
 ///
-/// Task can break out of the polling loop by returning false.
-pub fn spawn_polling_thread<F>(name: &str, interval: Duration, mut task: F) -> JoinHandle<()>
+/// The task closure receives a configured `TimerFd` and has full control over
+/// the polling loop and return value.
+pub fn spawn_thread_with_timer<F, T>(name: &str, interval: Duration, task: F) -> JoinHandle<T>
 where
-    F: FnMut() -> bool + Send + 'static,
+    F: FnOnce(TimerFd) -> T + Send + 'static,
+    T: Send + 'static,
 {
     let name = name.to_string();
     thread::Builder::new()
         .name(name.clone())
         .spawn(move || {
-            // 1. Pin the thread.
+            // 1. Pin the thread
             pin_thread(&name);
-            // 1. Setting Thread priority (fallable)
-           thread_priority(&name);
 
-            // 2. Create a high precision timer.
+            // 2. Set thread priority (fallible)
+            thread_priority(&name);
+
+            // 3. Create and configure high precision timer
             let mut timer = match TimerFd::new_custom(timerfd::ClockId::Monotonic, false, false) {
                 Ok(fd) => fd,
                 Err(e) => panic!("FATAL: Could not create TimerFd for {}: {e}", name),
             };
             timer.set_state(
                 TimerState::Periodic {
-                    current: Duration::from_micros(1), // not 0, TODO: investigate phase-offsetting the threads to minimize latency.
+                    current: Duration::from_micros(1),
                     interval,
                 },
                 SetTimeFlags::Default,
             );
 
-            let mut iteration_count: usize = 0;
-            let mut total_duration = Duration::ZERO;
-            const LOG_INTERVAL: usize = 10_000;
-            // 3. Polling loop
-            loop {
-                let _count = timer.read();
-
-                let task_start = Instant::now();
-                if !task() {
-                    break;
-                }
-                let task_duration = task_start.elapsed();
-                total_duration += task_duration;
-                iteration_count+=1;
-
-                if iteration_count % LOG_INTERVAL == 0 && (name == String::from("PRRT-decoder") || name == String::from("PRRT-sender"))  {
-                    let avg_duration = total_duration / LOG_INTERVAL as u32;
-                    println!(
-                        "INFO: THREADING TRACE: [{}] Average execution time over last {} iterations: {:.2?}",
-                        name, LOG_INTERVAL, avg_duration
-                    );
-                    // Reset for next interval
-                    total_duration = Duration::ZERO;
-                }
-            }
+            // 4. Execute task with configured timer
+            task(timer)
         })
         .unwrap()
 }
@@ -124,6 +106,9 @@ pub fn pin_thread(name: &str) {
             }
         }
     } else {
-        eprint!("Thread {name} not found in the THREAD_CPU_MAP, cound not set affinity.");
+        eprintln!(
+            "THREAD WARNING: {} not found in THREAD_CPU_MAP, could not set affinity.",
+            name
+        );
     }
 }

@@ -24,7 +24,7 @@ impl ApplicationPacket {
             payload,
             payload_start: 0,
         };
-        application_packet.set_deadline(deadline);
+        application_packet.set_deadline(deadline).unwrap();
         application_packet
     }
 

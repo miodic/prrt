@@ -26,10 +26,8 @@ fn main() {
         };
 
     for i in 0..packets {
-        match sender.send(message.as_bytes().to_vec()) {
-            Ok(_) => println!("Send {i:04}: {message}",),
-            Err(_) => todo!(),
-        }
+        sender.send(message.as_bytes().to_vec());
+        println!("Send {i:04}: {message}",);
     }
 
     let message: Vec<u8> = sender.receive_with_timeout(Duration::from_secs(5)).unwrap();

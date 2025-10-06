@@ -5,7 +5,7 @@ use crate::{packet::PacketHeader, types::ProtocolTime};
 pub(crate) const TS_BITS: usize = 48;
 pub(crate) type TimestampInnerType = u64;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Timestamp {
     value: TimestampInnerType,
 }
