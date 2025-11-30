@@ -31,55 +31,57 @@ impl Traces {
     }
 
     pub fn print_stats(&self) {
-        println!("PRRT Socket Stats:");
-        // Controller
-        if let Some(stats) = Self::compute_task_stats(
-            self.controller.task_start.get(),
-            self.controller.task_end.get(),
-            &self.controller.thread_name,
-        ) {
-            let drops = Self::count_controller_drops(&self.controller);
-            Self::print_thread_stats(&self.controller.thread_name, &stats, drops);
-        }
-        // Sender
-        if let Some(stats) = Self::compute_task_stats(
-            self.sender.task_start.get(),
-            self.sender.task_end.get(),
-            &self.sender.thread_name,
-        ) {
-            let drops = Self::count_sender_drops(&self.sender);
-            Self::print_thread_stats(&self.sender.thread_name, &stats, drops);
-        }
-        // encoder
-        if let Some(stats) = Self::compute_task_stats(
-            self.encoder.task_start.get(),
-            self.encoder.task_end.get(),
-            &self.encoder.thread_name,
-        ) {
-            let drops = Self::count_encoder_drops(&self.encoder);
-            Self::print_thread_stats(&self.encoder.thread_name, &stats, drops);
-        }
-        // receiver
-        if let Some(stats) = Self::compute_task_stats(
-            self.receiver.task_start.get(),
-            self.receiver.task_end.get(),
-            &self.receiver.thread_name,
-        ) {
-            let drops = Self::count_receiver_drops(&self.receiver);
-            Self::print_thread_stats(&self.receiver.thread_name, &stats, drops);
-        }
-        // Decoder
-        if let Some(stats) = Self::compute_task_stats(
-            self.decoder.task_start.get(),
-            self.decoder.task_end.get(),
-            &self.decoder.thread_name,
-        ) {
-            let drops = Self::count_decoder_drops(&self.decoder);
-            Self::print_thread_stats(&self.decoder.thread_name, &stats, drops);
+        #[cfg(feature = "tracing")]
+        {
+            println!("PRRT Socket Stats:");
+            // Controller
+            if let Some(stats) = Self::compute_task_stats(
+                self.controller.task_start.get(),
+                self.controller.task_end.get(),
+                &self.controller.thread_name,
+            ) {
+                let drops = Self::count_controller_drops(&self.controller);
+                Self::print_thread_stats(&self.controller.thread_name, &stats, drops);
+            }
+            // Sender
+            if let Some(stats) = Self::compute_task_stats(
+                self.sender.task_start.get(),
+                self.sender.task_end.get(),
+                &self.sender.thread_name,
+            ) {
+                let drops = Self::count_sender_drops(&self.sender);
+                Self::print_thread_stats(&self.sender.thread_name, &stats, drops);
+            }
+            // encoder
+            if let Some(stats) = Self::compute_task_stats(
+                self.encoder.task_start.get(),
+                self.encoder.task_end.get(),
+                &self.encoder.thread_name,
+            ) {
+                let drops = Self::count_encoder_drops(&self.encoder);
+                Self::print_thread_stats(&self.encoder.thread_name, &stats, drops);
+            }
+            // receiver
+            if let Some(stats) = Self::compute_task_stats(
+                self.receiver.task_start.get(),
+                self.receiver.task_end.get(),
+                &self.receiver.thread_name,
+            ) {
+                let drops = Self::count_receiver_drops(&self.receiver);
+                Self::print_thread_stats(&self.receiver.thread_name, &stats, drops);
+            }
+            // Decoder
+            if let Some(stats) = Self::compute_task_stats(
+                self.decoder.task_start.get(),
+                self.decoder.task_end.get(),
+                &self.decoder.thread_name,
+            ) {
+                let drops = Self::count_decoder_drops(&self.decoder);
+                Self::print_thread_stats(&self.decoder.thread_name, &stats, drops);
+            }
         }
     }
 
-    // Example implementations for drop counting
     fn count_receiver_drops(tracing: &ReceiverTracing) -> usize {
         tracing.receiver_to_decoder_source_drops.get().len()
             + tracing.receiver_to_decoder_parity_drops.get().len()
@@ -173,6 +175,20 @@ impl Traces {
             drop_count
         );
     }
+    #[cfg(feature = "tracing")]
+    pub fn dump_all_csv(&self, base_path: &str) {
+        let path = std::path::Path::new(base_path);
+
+        self.controller.dump_all(&path.join("controller"));
+        self.sender.dump_all(&path.join("sender"));
+        self.encoder.dump_all(&path.join("encoder"));
+        self.receiver.dump_all(&path.join("receiver"));
+        self.decoder.dump_all(&path.join("decoder"));
+
+        println!("Traces dumped to {}", base_path);
+    }
+    #[cfg(not(feature = "tracing"))]
+    pub fn dump_all_csv(&self, _base_path: &str) {}
 }
 
 struct TaskStats {

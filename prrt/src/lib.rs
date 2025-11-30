@@ -246,11 +246,11 @@ impl Sock {
         self.terminate
             .store(true, std::sync::atomic::Ordering::Relaxed);
 
-        let receiver_traces = self.receiver_thread.join().unwrap();
-        let sender_traces = self.sender_thread.join().unwrap();
-        let controller_traces = self.controller_thread.join().unwrap();
-        let encoder_traces = self.encoder_thread.join().unwrap();
-        let decoder_traces = self.decoder_thread.join().unwrap();
+        let receiver_traces: ReceiverTracing = self.receiver_thread.join().unwrap();
+        let sender_traces: SenderTracing = self.sender_thread.join().unwrap();
+        let controller_traces: ControllerTracing = self.controller_thread.join().unwrap();
+        let encoder_traces: EncoderTracing = self.encoder_thread.join().unwrap();
+        let decoder_traces: DecoderTracing = self.decoder_thread.join().unwrap();
 
         drop(self.underlying_sock);
         drop(self.app_to_controller);
@@ -265,6 +265,8 @@ impl Sock {
         );
 
         traces.print_stats();
+        let trace_dir = std::env::var("PRRT_TRACE_DIR").unwrap_or_else(|_| "traces".to_string());
+        traces.dump_all_csv(&trace_dir);
 
         println!("socket closed successfully");
     }

@@ -48,11 +48,16 @@ cargo build --bin main --release --no-default-features --features=prrt-udp; time
 cargo build --bin testbench1 --release --no-default-features --features=prrt-udp; sudo setcap 'cap_sys_nice=eip' ./target/release/testbench1; ./target/release/testbench1
 ```
 
-
 ```bash
 # Use opt profile for long build times and marginal gains.
 cargo build --profile opt --features=prrt-udp
 cargo build --profile opt --features=prrt-dtls
+```
+
+## Environment variables
+```bash
+# Tell PRRT where to serialize traces to. requires `--features tracing` to be active
+export PRRT_TRACE_DIR="traces"
 ```
 
 ## Features
