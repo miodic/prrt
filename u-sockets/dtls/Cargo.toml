@@ -1,8 +1,8 @@
 [package]
 name = "dtls"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 openssl = "0.10"
-udp = {path = "../udp"}
+udp = { path = "../udp" }

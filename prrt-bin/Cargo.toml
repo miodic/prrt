@@ -1,12 +1,17 @@
 [package]
 name = "prrt-bin"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 default-run = "main"
 
 [[bin]]
 name = "main"
 path = "src/main.rs"
+required-features = ["native"]
+
+[[bin]]
+name = "testbench1"
+path = "src/testbench1.rs"
 required-features = ["native"]
 
 [[bin]]
@@ -20,47 +25,22 @@ path = "src/receiver.rs"
 required-features = ["native"]
 
 
-[[bin]]
-name = "webserver"
-path = "src/webserver.rs"
-required-features = ["web-server"]
-
-[lib]
-crate-type = ["cdylib"]
-name = "wasm"
-path = "src/wasm.rs"
-required-features = ["prrt-webtransport"]
-
-
 [dependencies]
 # Native
-prrt = { path = "../prrt", default-features = false, optional = true  }
+prrt = { path = "../prrt", default-features = false, optional = true, features = [
+    "seq24",
+    "thread-priority",
+] }
 udp = { path = "../u-sockets/udp", optional = true }
 dtls = { path = "../u-sockets/dtls", optional = true }
-quic = { path = "../u-sockets/quic", optional = true }
-lltc = { path = "../lltc"}
-
-# Browser + Webserver
-webtransport = {path = "../u-sockets/webtransport", optional = true }
-# Browser
-wasm-bindgen = {version = "0.2.93", optional = true }
-# Webserver
-actix-web = {version = "4.9.0", optional = true}
-actix-files = {version = "0.6.6", optional = true}
-yew = { version = "0.21", features = ["ssr"], optional = true }
+lltc = { path = "../lltc" }
 
 
 [features]
 default = ["prrt-udp"]
 
-native = [] # dont use directly, meta feature for required-features.
+native = []                         # dont use directly, meta feature for required-features.
 udp = ["dep:udp", "native"]
 dtls = ["dep:dtls", "native"]
-quic = ["dep:quic", "native"]
 prrt-udp = ["prrt/udp", "native"]
 prrt-dtls = ["prrt/dtls", "native"]
-prrt-quic = ["prrt/quic", "native"]
-
-# Web related stuff
-prrt-webtransport = ["prrt/webtransport", "dep:wasm-bindgen"]
-web-server = ["dep:actix-web", "dep:yew", "dep:actix-files"]

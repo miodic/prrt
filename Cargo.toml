@@ -1,11 +1,14 @@
 [workspace]
 resolver = "2"
-members= [
+members = [
     "prrt-bin",
     "prrt",
     "u-sockets/udp",
-    "u-sockets/dtls", 
-    "u-sockets/quic", "u-sockets/webtransport", "lltc",
+    "u-sockets/dtls",
+    "lltc",
+    "coding/gf_block_coder",
+    "coding/gf_block_coder/gf",
+    "proc_macros/prrt_packet_header_macro",
 ]
 
 
@@ -14,3 +17,6 @@ inherits = "release"
 lto = "fat"
 opt-level = 3
 codegen-units = 1
+
+[profile.test]
+opt-level = 3

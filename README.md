@@ -1,71 +1,58 @@
 # prrt-rs
 
 
-## Requirements
+The implementation now acts as a functioning proof of concept.
+
+Notable pending issues:
+- fix DTLS
+- variable length packet encoding
+- proper error handling, including application feedback
+- pacing, including adaptive `max_kp` platform constraint.
+- integration and system tests
+- code quality improvements, especially around existing `.unwrap()`
 
 
+## Current Control setup
+The `PIControl` is designed to satisfy the application erasure rate constrain globally. To make this more robust, we observe the loss behavior for source packets before and after coding. The erasure rate is determined by observing the loss rate before coding, which allows us to get more immediate feedback (`RTT/2`) compared to the end-to-end erasure rate, which is delayed roughly by `RTT/2 + application_delay_constraint`. `PIControl` applies a correction to the channel erasure rate, which is determined by (1) the difference between the end-to-end erasure rate and the exepcted erasure rate of the applied code (model error), and (2) the packet debt that tracks how far the e2e erasure rate is from the target erasure rate. The model error term is an Integral term that acts as a feed-forward correction to isolate the model error from the debt-driven control. The controller implements PI-control over debt, which is I-II (integral and double integral) control over erasure rate. This ensures the debt itself converges towards zero, not just the difference between the e2e erasure rate and target erasure rate. Currently, the channel erasure rate is a global average. This should be changed to a localized, or exponential moving average to properly act as a fast respone, or proportional term of the current channel state. Overall the four terms are: (local_)channel_erasure_rate(P), model_error(I), packet_debt_proportional(P or I) and packet_debt_integral(I or II).
+
+## Current coding configuration search
+The current search algorithm is the novel Incremental search over IID erasure channels. It is a fully deterministic any-time search algorithm that integrates time- and compute-aware constraints. The algorithm works by finding the initial configuration with either k=1 or p=1 to find the base_config=(k_b, p_b, np_b). All subsequent steps increment either k if the current configuration is valid or p if it was invalid. We greedily construct np incrementally: every time a new parity packet is added to the configuration, it adds the parity to the lowest RI-increasing position in np. The search implements a highly efficient and optimal sub-routine based on the `RI=p/k` upper-bound. The full ARQ search is near-optimal, only limited by the greedy incremental np construction, up to the hard limit of allowed ARQ cycles of `5`. In practice, this should be sufficient for most real-world deadline-constrained applications. This limit can be adapted to fit the application environment if needed. The greedy np construction contains instructions on how to increase its optimality, altough it is likely not worth the computational overhead for marginal gains, especially compared to the underlying model error. The gains might be higher in high-loss environments. It is possible to further tune the search with heuristics to e.g. prefer larger k and longer cycles to possibly start adressing correlated losses that our IID model fails to capture, altough this might backfire. 
+
+### Channel loss model assumption
+A higher quality channel loss model (i.e. SGE over IID) will reduce the correction term introduced by the controller, and thus increase RI-efficiency. However the model must be computationally efficient to interpret, and derive high-quality coding configurations that exploit the observed loss pattern structure. The ideal solution involves the model selection problem over a computationaally-efficiently interpretable and diverse model set. For now, we will use the IID model assumption.
 
 ## Build options
 
-Underlying socket features are mutually exclusive. Currently there are six:
+Datapath features are mutually exclusive. Currently (4) planned:
 - udp
-    - Simple udp socket
-- dtls
+    - simple udp socket
+- dtls-udp
     - udp socket wrapped with openssl dtls 1.2
-- quic
-    - unreliable, unordered quic datagram socket
 - prrt-udp (DEFAULT)
     - prrt running on top of plain udp
-- prrt-dtls
+- prrt-dtls-udp
     - prrt running on top of dtls-udp
-- prrt-quic
-    - prrt running on top of quic
 
+### Dev-oneliner
+```bash
+cargo build --bin main --release --no-default-features --features=prrt-udp; sudo setcap 'cap_sys_nice=eip' ./target/release/main; sudo ./target/release/ma
+in > stdout
+```
+### Building
 ```bash
 # Run the main.rs, requires sudo due to `tc` commands.
 cargo build --bin main --release --no-default-features --features=prrt-dtls; sudo ./target/release/main
+cargo build --bin main --release --no-default-features --features=prrt-udp; time sudo ./target/release/main
+# Run testbench1, currently a throughput test, needs capabilities to set thread priority.
+cargo build --bin testbench1 --release --no-default-features --features=prrt-udp; sudo setcap 'cap_sys_nice=eip' ./target/release/testbench1; ./target/release/testbench1
 ```
 
-```bash
-# Normal release build, uses native cpu optimizations
-cargo build --release #  prrt-udp is the default feature
-cargo build --release --no-default-features --features=udp
-cargo build --release --no-default-features --features=dtls
-cargo build --release --no-default-features --features=quic
-cargo build --release --no-default-features --features=prrt-udp
-cargo build --release --no-default-features --features=prrt-dtls
-cargo build --release --no-default-features --features=prrt-quic
-```
 
 ```bash
-# Fastest build, maximize runtime performance at cost of compile time and debuggability 
+# Use opt profile for long build times and marginal gains.
 cargo build --profile opt --features=prrt-udp
 cargo build --profile opt --features=prrt-dtls
 ```
 
-```bash
-# run with
-cargo build --release --features=prrt-dtls
-./target/release/main
-```
-
-## WASM
-prrt-bin can run prrt in the browser over QUIC. You can compile the demo like this:
-
-### Requirements
-```bash
-# Add build target, rustup version:
-rustup target add wasm32-unknown-unknown
-# Experimental (TODO: test?)
-#rustup target add wasm64-unknown-unknown
-
-# get wasm-pack
-cargo install wasm-pack
-export PATH="$HOME/.cargo/bin:$PATH" # or add to .bashrc or equivalent
-```
-### Run the Webserver
-```bash
-cd prrt-bin
-wasm-pack build --target web --features=prrt-webtransport --no-default-features
-cargo run --release --bin webserver --features=web-server --no-default-features
-```
+## Features
+TODO

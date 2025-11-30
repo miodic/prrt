@@ -1,45 +1,271 @@
-use std::{io::Error, net::SocketAddr};
+#![allow(dead_code)]
 
-#[cfg(all(
-    not(feature = "dtls"),
-    not(feature = "quic"),
-    not(feature = "webtransport")
-))]
-use udp::Sock as UnderlyingSock;
+use std::{
+    io::Error,
+    net::SocketAddr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread::{self},
+    time::{Duration, Instant},
+};
+mod constants;
+mod controller;
+mod decoder;
+mod encoder;
+mod model;
+mod packet;
+mod receiver;
+mod sender;
+mod threading;
+mod tracing;
+mod types;
 
-#[cfg(feature = "dtls")]
-use dtls::Sock as UnderlyingSock;
+use packet::DataPacket;
 
-#[cfg(feature = "quic")]
-use quic::Sock as UnderlyingSock;
+use rtrb::{Consumer, Producer, RingBuffer};
+use thread_priority::{ThreadPriority, ThreadPriorityValue, set_current_thread_priority};
+use timerfd::{SetTimeFlags, TimerFd, TimerState};
 
-#[cfg(feature = "webtransport")]
-use webtransport::Sock as UnderlyingSock;
+use crate::{
+    constants::{OS_THREAD_PRIORITY, PRRT_TICK_DURATION, RINGBUFFER_CAPACITY},
+    controller::{ControllerMessage, ControllerTracing},
+    decoder::DecoderTracing,
+    encoder::{EncoderTracing, block_encoder::CodeBlock},
+    model::ChannelDelayModel,
+    packet::ParityPacket,
+    receiver::ReceiverTracing,
+    sender::{SenderTracing, SourcePacketOrBlock},
+    tracing::Traces,
+    types::{AtomicSequenceNumberStore, SequenceNumber, Timestamp, socket::UnderlyingSock},
+};
 
-#[derive(Debug)]
 pub struct Sock {
-    s: UnderlyingSock,
+    underlying_sock: Arc<UnderlyingSock>,
+    sender_thread: thread::JoinHandle<SenderTracing>,
+    receiver_thread: thread::JoinHandle<ReceiverTracing>,
+    controller_thread: thread::JoinHandle<ControllerTracing>,
+    encoder_thread: thread::JoinHandle<EncoderTracing>,
+    decoder_thread: thread::JoinHandle<DecoderTracing>,
+    app_to_controller: Producer<ControllerMessage>,
+    app_from_decoder: Consumer<Vec<u8>>,
+    terminate: Arc<AtomicBool>,
+    receiver_delivery_count: Arc<AtomicU64>,
+    timer: TimerFd,
+}
+
+// TODO: do the proper error handling for PRRT
+#[derive(Debug)]
+pub enum ReceiveError {
+    Timeout,
 }
 
 impl Sock {
+    /// Creates a new prrt socket bound to the local_addr and prepared to send to the remote_addr.
+    /// TODO: the only diff between new_sender and new_receiver is connection setup.
+    pub fn new_sender(
+        local_addr: SocketAddr,
+        remote_addr: SocketAddr,
+        plr: f64,
+        delay: Duration,
+    ) -> Result<Self, Error> {
+        let s: UnderlyingSock = UnderlyingSock::new_sender(local_addr, remote_addr)?;
+
+        println!("Hello prrt Sock");
+        match Self::initialize_prrt(s) {
+            Ok(mut s) => {
+                s.update_constraints(plr, delay);
+                Ok(s)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Creates a new prrt socket bound to the local_addr and prepared to send to the remote_addr.
+    ///
+    /// This blocks
     pub fn new_receiver(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
         let s = UnderlyingSock::new_receiver(local_addr, remote_addr)?;
 
-        println!("Hello prrt recv Sock");
-        Ok(Self { s })
-    }
-    pub fn new_sender(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
-        let s = UnderlyingSock::new_sender(local_addr, remote_addr)?;
-
-        println!("Hello prrt send Sock");
-        Ok(Self { s })
+        println!("Hello prrt Sock");
+        Self::initialize_prrt(s)
     }
 
-    pub fn send(&mut self, message: &[u8]) -> Result<usize, Error> {
-        self.s.send(message)
+    pub fn update_constraints(&mut self, plr: f64, delay: Duration) {
+        self.app_to_controller
+            .push(ControllerMessage::Configuration((plr, delay)))
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "ERROR SOCKET: Failed to send new configuration via app_to_controller: {e}"
+                );
+            });
     }
 
-    pub fn receive(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        self.s.receive(buffer)
+    // Send blocks until the message is received by prrt.
+    pub fn send(&mut self, bytes: Vec<u8>) {
+        let prrt_recv_time = Timestamp::now();
+
+        let mut message = ControllerMessage::Buffer((bytes, prrt_recv_time));
+        loop {
+            message = match self.app_to_controller.push(message) {
+                Ok(()) => return,
+                Err(rtrb::PushError::Full(msg)) => msg,
+            };
+            let _count = self.timer.read();
+        }
+    }
+
+    /// Receive a packet.
+    pub fn receive_with_timeout(&mut self, timeout: Duration) -> Result<Vec<u8>, ReceiveError> {
+        if let Ok(res) = self.app_from_decoder.pop() {
+            self.receiver_delivery_count.fetch_add(1, Ordering::Relaxed);
+            Ok(res)
+        } else {
+            let now = Instant::now();
+            loop {
+                let _count = self.timer.read();
+
+                if let Ok(res) = self.app_from_decoder.pop() {
+                    self.receiver_delivery_count.fetch_add(1, Ordering::Relaxed);
+                    return Ok(res);
+                }
+                if now.elapsed() > timeout {
+                    return Err(ReceiveError::Timeout);
+                }
+            }
+        }
+    }
+
+    fn initialize_prrt(s: UnderlyingSock) -> Result<Self, Error> {
+        let underlying_sock = Arc::new(s);
+        let sender_delay_model = Arc::new(ChannelDelayModel::default());
+
+        let sender_seqn_store = Arc::new(AtomicSequenceNumberStore::new());
+
+        // Dont make this a global, terminate should only shutdown the socket that triggered it.
+        let terminate: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+        let receiver_delivery_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0)); // TODO: rename. this is source packet count received of the receiver, after coding.
+        let sender_delivery_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+        let sender_source_packets_received: Arc<AtomicU64> = Arc::new(AtomicU64::new(0)); // TODO: rename. this is source packet count received of the receiver, before coding.
+
+        // Sending side App -> Controller -> Sender <-> Encoder
+        let (app_to_controller, controller_from_app) =
+            RingBuffer::<ControllerMessage>::new(RINGBUFFER_CAPACITY);
+        let (controller_to_sender, sender_from_controller) =
+            RingBuffer::<SourcePacketOrBlock>::new(RINGBUFFER_CAPACITY);
+
+        // (Sender <-> Encoder)
+        let (sender_to_encoder, encoder_from_sender) =
+            RingBuffer::<(u8, Arc<CodeBlock>)>::new(RINGBUFFER_CAPACITY);
+        let (encoder_to_sender, sender_from_encoder) =
+            RingBuffer::<(ParityPacket, Option<Timestamp>)>::new(256);
+
+        // Receiving side (receiver <-> decoder) -> App
+        let (receiver_to_decoder, decoder_from_receiver) =
+            RingBuffer::<DataPacket>::new(RINGBUFFER_CAPACITY);
+        let (decoder_to_receiver, receiver_from_decoder) =
+            RingBuffer::<(SequenceNumber, u8)>::new(RINGBUFFER_CAPACITY);
+        let (decoder_to_app, app_from_decoder) = RingBuffer::<Vec<u8>>::new(RINGBUFFER_CAPACITY);
+
+        // Start all threads
+        let receiver = receiver::Receiver::new(
+            underlying_sock.clone(),
+            receiver_to_decoder,
+            receiver_from_decoder,
+            Arc::clone(&sender_delay_model),
+            Arc::clone(&sender_seqn_store),
+            Arc::clone(&receiver_delivery_count),
+            Arc::clone(&sender_delivery_count),
+            Arc::clone(&sender_source_packets_received),
+        );
+        let receiver_thread = receiver.run(Arc::clone(&terminate));
+
+        let decoder =
+            decoder::Decoder::new(decoder_from_receiver, decoder_to_receiver, decoder_to_app);
+        let decoder_thread = decoder.run(Arc::clone(&terminate));
+
+        let encoder = encoder::Encoder::new(encoder_from_sender, encoder_to_sender);
+        let encoder_thread = encoder.run(Arc::clone(&terminate));
+
+        let sender = sender::Sender::new(
+            sender_from_controller,
+            sender_from_encoder,
+            sender_to_encoder,
+            underlying_sock.clone(),
+            Arc::clone(&sender_seqn_store),
+        );
+        let sender_thread = sender.run(Arc::clone(&terminate));
+
+        let controller = controller::Controller::new(
+            controller_from_app,
+            controller_to_sender,
+            sender_seqn_store,
+            sender_delay_model,
+            sender_source_packets_received,
+            Arc::clone(&sender_delivery_count),
+        );
+        let controller_thread = controller.run(Arc::clone(&terminate));
+
+        match set_current_thread_priority(ThreadPriority::Crossplatform(
+            ThreadPriorityValue::try_from(OS_THREAD_PRIORITY).unwrap(),
+        )) {
+            Ok(_) => (),
+            Err(e) => println!("WARN: Could not set thread priority of PRRT-app: {e}",),
+        };
+
+        // Timer is used in sock.receive
+        let mut timer = match TimerFd::new_custom(timerfd::ClockId::Monotonic, false, false) {
+            Ok(fd) => fd,
+            Err(e) => panic!("FATAL: Could not create TimerFd for PRRT-app: {e}",),
+        };
+        timer.set_state(
+            TimerState::Periodic {
+                current: Duration::from_micros(1), // not 0, TODO: investigate phase-offsetting the threads to minimize latency.
+                interval: PRRT_TICK_DURATION,
+            },
+            SetTimeFlags::Default,
+        );
+
+        Ok(Self {
+            underlying_sock,
+            sender_thread,
+            receiver_thread,
+            controller_thread,
+            encoder_thread,
+            decoder_thread,
+            app_to_controller,
+            app_from_decoder,
+            terminate,
+            receiver_delivery_count,
+            timer,
+        })
+    }
+
+    pub fn close(self) {
+        self.terminate
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+
+        let receiver_traces = self.receiver_thread.join().unwrap();
+        let sender_traces = self.sender_thread.join().unwrap();
+        let controller_traces = self.controller_thread.join().unwrap();
+        let encoder_traces = self.encoder_thread.join().unwrap();
+        let decoder_traces = self.decoder_thread.join().unwrap();
+
+        drop(self.underlying_sock);
+        drop(self.app_to_controller);
+        drop(self.app_from_decoder);
+
+        let traces = Traces::new(
+            receiver_traces,
+            sender_traces,
+            controller_traces,
+            encoder_traces,
+            decoder_traces,
+        );
+
+        traces.print_stats();
+
+        println!("socket closed successfully");
     }
 }

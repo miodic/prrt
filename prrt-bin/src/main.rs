@@ -3,12 +3,12 @@ use std::{
     process::exit,
     sync::{Arc, Barrier},
     thread::{self, sleep},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(all(
-    any(feature = "prrt-udp", feature = "prrt-dtls", feature = "prrt-quic"),
-    not(any(feature = "udp", feature = "dtls", feature = "quic"))
+    any(feature = "prrt-udp", feature = "prrt-dtls"),
+    not(any(feature = "udp", feature = "dtls"))
 ))]
 use prrt::Sock;
 
@@ -18,97 +18,140 @@ use udp::Sock;
 #[cfg(feature = "dtls")]
 use dtls::Sock;
 
-#[cfg(feature = "quic")]
-use quic::Sock;
-
-/// Debug, dev, manual test main (default)
+/// Performance benchmark with timestamp tracking
 fn main() {
     // Config
     let sender_addr = "127.0.0.1:4820".parse().unwrap();
     let receiver_addr = "127.0.0.1:4821".parse().unwrap();
-    let message = "Hello World!";
-    let messages = 30;
 
-    let sender_bitrate = message.len() * 10; // 10 messages per second
-    let inter_packet_delay =
-        Duration::from_nanos(((message.len() as f64 / sender_bitrate as f64) * 1e9) as u64);
+    let mut sender: Sock =
+        Sock::new_sender(sender_addr, receiver_addr, 1e-5, Duration::from_millis(200))
+            .expect("Failed to create sender socket!");
+
+    let mut receiver: Sock = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
+
+    let base_message = "Hello PRRT!";
+    let messages: usize = 10000;
+
+    let inter_packet_delay = Duration::from_millis(1);
     let mut tc_scheduler = create_tc_scheduler();
 
-    // Define barrier for thread syncronization
-    let barrier = Arc::new(Barrier::new(2)); // Create a barrier for 2
+    // Define barrier for thread synchronization
+    let barrier = Arc::new(Barrier::new(2));
     let barrier_clone = Arc::clone(&barrier);
 
     let _receiver_thread = thread::spawn(move || {
-        // Create receiver socket in new thread
-        let mut receiver = Sock::new_receiver(receiver_addr, sender_addr)
-            .expect("Failed to create receiver socket!");
-
         // Wait for the sender to exist
         barrier_clone.wait();
 
-        // Receive message
-        let buff = &mut [0u8; 1500];
+        // stats
         let mut received = 0;
+        let mut total_latency_ns = 0u128;
+        let mut min_latency_ns = u128::MAX;
+        let mut max_latency_ns = 0u128;
+
         loop {
-            let len = receiver.receive(buff).expect("Failed to receive message!");
-            println!(
-                "Received {received}: {:?} of {len} bytes",
-                String::from_utf8(buff.to_vec()[..len].to_vec()).unwrap()
-            );
-            buff.fill(0);
-            received += 1;
+            let buf = receiver
+                .receive_with_timeout(Duration::from_secs(5))
+                .unwrap();
+            let received_message = String::from_utf8(buf).unwrap();
+
+            // Parse message format: "{base_message}|INDEX|TIMESTAMP_NS"
+            let split: Vec<&str> = received_message.split('|').collect();
+            if split.len() >= 3 {
+                let _msg = split[0];
+                let index = split[1];
+                let sent_timestamp_ns: u128 = split[2].parse().unwrap_or(0);
+
+                // Calculate elapsed time
+                let current_timestamp_ns = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let elapsed_ns = current_timestamp_ns.saturating_sub(sent_timestamp_ns);
+                let elapsed_ms = elapsed_ns as f64 / 1_000_000.0;
+
+                // Update statistics
+                total_latency_ns += elapsed_ns;
+                min_latency_ns = min_latency_ns.min(elapsed_ns);
+                max_latency_ns = max_latency_ns.max(elapsed_ns);
+                received += 1;
+
+                // Log
+                let avg_latency_ns = total_latency_ns / received as u128;
+                let avg_latency_ms = avg_latency_ns as f64 / 1_000_000.0;
+                let min_latency_ms = min_latency_ns as f64 / 1_000_000.0;
+                let max_latency_ms = max_latency_ns as f64 / 1_000_000.0;
+                println!(
+                    "APP Received {index:06} {received}th delay={elapsed_ms:.4}, avg={avg_latency_ms:.4}, min={min_latency_ms:.4}, max={max_latency_ms:.4}"
+                );
+            } else {
+                println!("WARN: APP Received malformed message: {}", received_message);
+            }
         }
-
-        // Print the received message
     });
-
-    // Create sender socket in main thread
-    let mut sender =
-        Sock::new_sender(sender_addr, receiver_addr).expect("Failed to create sender socket!");
 
     // Wait for the receiver to exist
     barrier.wait();
 
-    // Now we manipulate the channel
+    // Apply network configuration
     tc_scheduler.apply_next().unwrap();
 
-    // Send message
+    // Send messages with timestamps
     for i in 0..messages {
         if i == messages / 2 {
-            // apply new configuration at halfway point.
-            tc_scheduler.apply_next().unwrap();
+            // Apply new configuration at halfway point
+            // tc_scheduler.apply_next().unwrap();
         }
-        sender
-            .send(message.as_bytes())
-            .expect("Failed to Send message!");
-        println!("Send     {i}: {:?} of {} bytes", message, message.len());
 
-        // pace
+        // Create timestamp when sending
+        let send_timestamp_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+
+        // Format message: "Hello World!|INDEX|TIMESTAMP_NS"
+        let message_content = format!("{}|{:06}|{}", base_message, i, send_timestamp_ns);
+        let bytes = message_content.as_bytes().to_vec();
+
+        sender.send(bytes.clone());
+
+        println!(
+            "APP Send     {}: Index {:06}, Timestamp: {} ns, Size: {} bytes",
+            i + 1,
+            i,
+            send_timestamp_ns,
+            bytes.len()
+        );
+
+        // Pace the sending
         sleep(inter_packet_delay);
     }
-    // wait // this should be larger than channel delay.
-    sleep(Duration::from_millis(250));
-    // Teardown, we abandon the receiver thread, drop tc_scheduler to revert tc config on system.
+
+    // Wait for remaining messages to be processed
+    sleep(Duration::from_secs(2));
+
+    // Cleanup
     drop(tc_scheduler);
+    sender.close();
     exit(0);
-    //receiver_thread.join().unwrap();
 }
 
 fn create_tc_scheduler() -> NetworkConfigurationScheduler {
     let mut scheduler = NetworkConfigurationScheduler::new();
 
-    // Create some test configurations
+    // Create test configurations for benchmarking
     let config1 = NetworkConfig {
         device: "lo".to_string(),
         delay: DelayConfig {
-            time: Duration::from_millis(100),
+            time: Duration::from_millis(10),
             ..Default::default()
         },
         loss: LossConfig {
             kind: lltc::LossKind::GilbertElliot {
-                // 20% correlation, 50% loss.
-                p: 0.4,
-                r: 0.4,
+                // 0% correlation, 20% loss for testing
+                p: 0.2,
+                r: 0.8,
                 h: 0.0,
                 k: 1.0,
             },
@@ -116,6 +159,7 @@ fn create_tc_scheduler() -> NetworkConfigurationScheduler {
         },
         ..Default::default()
     };
+
     let config2 = NetworkConfig {
         device: "lo".to_string(),
         delay: DelayConfig {
@@ -131,9 +175,8 @@ fn create_tc_scheduler() -> NetworkConfigurationScheduler {
         },
         ..Default::default()
     };
-    // Queue the configurations
+
     scheduler.queue(config1);
     scheduler.queue(config2);
-
     scheduler
 }

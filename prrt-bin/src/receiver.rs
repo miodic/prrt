@@ -1,6 +1,8 @@
+use std::time::Duration;
+
 #[cfg(all(
-    any(feature = "prrt-udp", feature = "prrt-dtls", feature = "prrt-quic"),
-    not(any(feature = "udp", feature = "dtls", feature = "quic"))
+    any(feature = "prrt-udp", feature = "prrt-dtls"),
+    not(any(feature = "udp", feature = "dtls"))
 ))]
 use prrt::Sock;
 
@@ -9,9 +11,6 @@ use udp::Sock;
 
 #[cfg(feature = "dtls")]
 use dtls::Sock;
-
-#[cfg(feature = "quic")]
-use quic::Sock;
 
 fn main() {
     let sender_addr = "127.0.0.1:4820".parse().unwrap();
@@ -25,20 +24,17 @@ fn main() {
     };
 
     for i in 0..packets {
-        let buff = &mut [0u8; 1500];
-        let len = match receiver.receive(buff) {
-            Ok(r) => r,
-            Err(e) => panic!("Receive failed! {e}"),
-        };
+        let message = receiver
+            .receive_with_timeout(Duration::from_secs(5))
+            .unwrap();
+        let len = message.len();
         println!(
             "Received {i:04} {:?} of {len} bytes",
-            String::from_utf8(buff.to_vec()[..len].to_vec()).unwrap()
+            String::from_utf8(message).unwrap()
         );
     }
 
     let message = "done";
-    match receiver.send(message.as_bytes()) {
-        Ok(_) => println!("Send: {message}",),
-        Err(_) => todo!(),
-    }
+    receiver.send(message.as_bytes().to_vec());
+    println!("Send: {message}",);
 }
