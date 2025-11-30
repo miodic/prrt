@@ -276,12 +276,10 @@ impl Controller {
         let channel_delay_window = rtt;
         let channel_packets_in_flight = channel_delay_window.as_secs_f64() / source_interval_secs;
 
-        let channel_expected =
+        let channel_expected_total =
             (self.total_source_packets_sent as f64 - channel_packets_in_flight).max(1.0);
-        let channel_received = self.sender_source_packets_received.load(Ordering::Relaxed) as f64;
-
-        let channel_erasure_rate =
-            (channel_expected - channel_received).max(0.0) / channel_expected;
+        let channel_received_total =
+            self.sender_source_packets_received.load(Ordering::Relaxed) as f64;
 
         // Others
         let max_kp = 1024; // TODO: coding thread needs to control this, likely as an atomic variable.
@@ -302,7 +300,8 @@ impl Controller {
                 self.target_plr,
                 self.total_source_packets_sent,
                 self.expected_erasure_rate_mass,
-                channel_erasure_rate,
+                channel_expected_total,
+                channel_received_total,
             ) {
                 Ok(cer) => cer,
                 Err(_) => {
