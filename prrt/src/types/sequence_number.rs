@@ -34,6 +34,7 @@ pub(crate) type SeqNInnerType = u32;
 pub(crate) type SeqNInnerType = u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "tracing", derive(serde::Serialize))]
 pub struct SequenceNumber(SeqNInnerType);
 
 impl PacketHeader<SEQUENCE_NUMBER_BITS, { SEQUENCE_NUMBER_BITS.div_ceil(8) }> for SequenceNumber {
