@@ -77,7 +77,11 @@ impl Decoder {
         match Arc::try_unwrap(source_packet.payload) {
             Ok(application_packet) => {
                 // We took ownership -> forward the application payload.
-                if let Err(_) = self.decoder_to_app.push(application_packet.payload()) {
+                if self
+                    .decoder_to_app
+                    .push(application_packet.payload())
+                    .is_err()
+                {
                     self.tracing
                         .decoder_to_app_drops
                         .record((ProtocolTime::now_raw_nanos(), source_seqn));
@@ -89,9 +93,10 @@ impl Decoder {
             }
             Err(shared_application_packet) => {
                 // We simply clone as a fallback.
-                if let Err(_) = self
+                if self
                     .decoder_to_app
                     .push(shared_application_packet.payload_slice().to_vec())
+                    .is_err()
                 {
                     self.tracing
                         .decoder_to_app_drops
@@ -132,7 +137,7 @@ impl Decoder {
                     }
                 }
                 SeqnOrPayload::Payload((payload, sequence_number)) => {
-                    if let Err(_) = self.decoder_to_app.push(payload) {
+                    if self.decoder_to_app.push(payload).is_err() {
                         self.tracing
                             .decoder_to_app_drops
                             .record((ProtocolTime::now_raw_nanos(), sequence_number));
@@ -227,7 +232,7 @@ impl Decoder {
                             });
                             // 2. Tell receiver to ack the block.
                             self.decoder_to_receiver
-                                .push((base_sequence_number, k.into()))
+                                .push((base_sequence_number, k))
                                 .unwrap_or_else(|_e| {
                                     self.tracing.decoder_to_receiver_drops.record((
                                         ProtocolTime::now_raw_nanos(),

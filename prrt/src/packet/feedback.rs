@@ -1,8 +1,7 @@
 use prrt_packet_header_macro::gen_packet_from;
 
 use crate::{
-    model::channel_loss_average_receiver::PaketLossRate,
-    packet::{PacketHeader, PacketType, Padding},
+    packet::{PacketHeader, PacketType, Padding, U64},
     types::{SequenceNumber, Timestamp},
 };
 
@@ -17,7 +16,8 @@ gen_packet_from!(FeedbackPacket(bytes) {
     t0: Timestamp,
     t1: Timestamp,
     t2: Timestamp,
-    plr: PaketLossRate,
+    delivery_count: U64, // TODO: cast this to f32 to save 4 bytes
+    source_packets_received: U64, // TODO: cast this to f32 to save 4 bytes
 });
 
 impl FeedbackPacket {

@@ -148,11 +148,12 @@ impl Sender {
         for (_deadline, parity_packet_or_encoding_job) in expired {
             match parity_packet_or_encoding_job {
                 ParityPacketOrEncodingJob::ParityPacket(parity_packet) => {
+                    /*
                     println!(
                         "INFO: SENDER send parity packet with base-seq {} and block-position {:?}",
                         parity_packet.base_sequence_number().unwrap(),
                         parity_packet.block_index().unwrap()
-                    );
+                    ); */
                     self.send_parity_queue.push_back(parity_packet);
                 }
                 ParityPacketOrEncodingJob::EncodingJob((cycle, block)) => {

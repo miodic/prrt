@@ -17,7 +17,7 @@ pub(crate) trait BlockEncoder: Send + Sync {
     fn encode_shard(
         &self,
         idx: u8,
-        source_packets: &Vec<Arc<ApplicationPacket>>,
+        source_packets: &[Arc<ApplicationPacket>],
         max_len: usize,
     ) -> Vec<u8>;
 }
@@ -33,7 +33,7 @@ impl CodeBlockEncoder {
     fn encode_shard(
         &self,
         idx: u8,
-        source_packets: &Vec<Arc<ApplicationPacket>>,
+        source_packets: &[Arc<ApplicationPacket>],
         max_len: usize,
     ) -> Vec<u8> {
         match self {

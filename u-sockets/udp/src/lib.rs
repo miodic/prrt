@@ -1,5 +1,5 @@
 use libc::{c_uint, c_void, iovec, mmsghdr, msghdr};
-use std::io::{Error, ErrorKind};
+use std::io::Error;
 use std::mem::MaybeUninit;
 use std::net::{SocketAddr, UdpSocket};
 use std::os::unix::io::AsRawFd;

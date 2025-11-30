@@ -9,7 +9,7 @@ impl BlockEncoder for BinaryBlockEncoder {
     fn encode_shard(
         &self,
         _idx: u8,
-        _source_packets: &Vec<Arc<ApplicationPacket>>,
+        _source_packets: &[Arc<ApplicationPacket>],
         _max_len: usize,
     ) -> Vec<u8> {
         todo!()

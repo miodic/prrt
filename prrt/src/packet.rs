@@ -133,6 +133,35 @@ impl PacketHeader<16, 2> for U16 {
     }
 }
 
+// Generic u64 header
+pub(crate) struct U64 {
+    value: u64,
+}
+
+impl From<u64> for U64 {
+    fn from(value: u64) -> Self {
+        Self { value }
+    }
+}
+
+impl From<U64> for u64 {
+    fn from(val: U64) -> u64 {
+        val.value
+    }
+}
+
+impl PacketHeader<64, 8> for U64 {
+    fn to_be_bytes(&self) -> [u8; 8] {
+        self.value.to_be_bytes()
+    }
+
+    fn from_be_bytes(bytes: [u8; 8]) -> Self {
+        Self {
+            value: u64::from_be_bytes(bytes),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Padding<const BITS: usize> {}
 

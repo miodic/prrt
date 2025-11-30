@@ -130,8 +130,7 @@ impl BlockDecoder {
     /// Since it is possible to receive packets out-of-order, we need to handle the case where a non-systematic packet occupies a systematic spot.
     /// The heuristic we use is the distance distribution of out-of-order packets, we insert non-systematic packets into the first open spot.
     pub fn insert_parity_packet(&mut self, parity_packet: ParityPacket) -> bool {
-        let position =
-            Into::<u8>::into(parity_packet.block_index().unwrap()) as usize + self.k as usize;
+        let position = Into::<u8>::into(parity_packet.block_index().unwrap()) as usize + self.k;
         if self.column_id_set.contains(&position) {
             // packet has already been inserted.
             return false;

@@ -3,7 +3,10 @@
 use std::{
     io::Error,
     net::SocketAddr,
-    sync::{Arc, Mutex, atomic::AtomicBool},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
     thread::{self},
     time::{Duration, Instant},
 };
@@ -30,7 +33,7 @@ use crate::{
     controller::{ControllerMessage, ControllerTracing},
     decoder::DecoderTracing,
     encoder::{EncoderTracing, block_encoder::CodeBlock},
-    model::{ChannelDelayModel, ChannelLossModelReceiver, ChannelLossModelSender},
+    model::ChannelDelayModel,
     packet::ParityPacket,
     receiver::ReceiverTracing,
     sender::{SenderTracing, SourcePacketOrBlock},
@@ -48,6 +51,7 @@ pub struct Sock {
     app_to_controller: Producer<ControllerMessage>,
     app_from_decoder: Consumer<Vec<u8>>,
     terminate: Arc<AtomicBool>,
+    receiver_delivery_count: Arc<AtomicU64>,
     timer: TimerFd,
 }
 
@@ -92,7 +96,9 @@ impl Sock {
         self.app_to_controller
             .push(ControllerMessage::Configuration((plr, delay)))
             .unwrap_or_else(|e| {
-                eprintln!("ERROR SOCKET: Failed to send new configuration via scheduler_tx: {e}");
+                eprintln!(
+                    "ERROR SOCKET: Failed to send new configuration via app_to_controller: {e}"
+                );
             });
     }
 
@@ -113,14 +119,15 @@ impl Sock {
     /// Receive a packet.
     pub fn receive_with_timeout(&mut self, timeout: Duration) -> Result<Vec<u8>, ReceiveError> {
         if let Ok(res) = self.app_from_decoder.pop() {
-            return Ok(res);
+            self.receiver_delivery_count.fetch_add(1, Ordering::Relaxed);
+            Ok(res)
         } else {
-            // poll until message receive. TODO: add with_timeout
             let now = Instant::now();
             loop {
                 let _count = self.timer.read();
 
                 if let Ok(res) = self.app_from_decoder.pop() {
+                    self.receiver_delivery_count.fetch_add(1, Ordering::Relaxed);
                     return Ok(res);
                 }
                 if now.elapsed() > timeout {
@@ -132,14 +139,15 @@ impl Sock {
 
     fn initialize_prrt(s: UnderlyingSock) -> Result<Self, Error> {
         let underlying_sock = Arc::new(s);
-        let sender_loss_model = Arc::new(Mutex::new(ChannelLossModelSender::default()));
-        let receiver_loss_model = Arc::new(Mutex::new(ChannelLossModelReceiver::default()));
         let sender_delay_model = Arc::new(ChannelDelayModel::default());
 
-        let sender_seqn_state = Arc::new(AtomicSequenceNumberStore::new());
+        let sender_seqn_store = Arc::new(AtomicSequenceNumberStore::new());
 
         // Dont make this a global, terminate should only shutdown the socket that triggered it.
         let terminate: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
+        let receiver_delivery_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0)); // TODO: rename. this is source packet count received of the receiver, after coding.
+        let sender_delivery_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+        let sender_source_packets_received: Arc<AtomicU64> = Arc::new(AtomicU64::new(0)); // TODO: rename. this is source packet count received of the receiver, before coding.
 
         // Sending side App -> Controller -> Sender <-> Encoder
         let (app_to_controller, controller_from_app) =
@@ -165,10 +173,11 @@ impl Sock {
             underlying_sock.clone(),
             receiver_to_decoder,
             receiver_from_decoder,
-            sender_loss_model,
             Arc::clone(&sender_delay_model),
-            receiver_loss_model,
-            Arc::clone(&sender_seqn_state),
+            Arc::clone(&sender_seqn_store),
+            Arc::clone(&receiver_delivery_count),
+            Arc::clone(&sender_delivery_count),
+            Arc::clone(&sender_source_packets_received),
         );
         let receiver_thread = receiver.run(Arc::clone(&terminate));
 
@@ -184,15 +193,17 @@ impl Sock {
             sender_from_encoder,
             sender_to_encoder,
             underlying_sock.clone(),
-            Arc::clone(&sender_seqn_state),
+            Arc::clone(&sender_seqn_store),
         );
         let sender_thread = sender.run(Arc::clone(&terminate));
 
         let controller = controller::Controller::new(
             controller_from_app,
             controller_to_sender,
-            sender_seqn_state,
+            sender_seqn_store,
             sender_delay_model,
+            sender_source_packets_received,
+            Arc::clone(&sender_delivery_count),
         );
         let controller_thread = controller.run(Arc::clone(&terminate));
 
@@ -226,6 +237,7 @@ impl Sock {
             app_to_controller,
             app_from_decoder,
             terminate,
+            receiver_delivery_count,
             timer,
         })
     }

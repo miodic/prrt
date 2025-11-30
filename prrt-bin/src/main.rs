@@ -25,15 +25,15 @@ fn main() {
     let receiver_addr = "127.0.0.1:4821".parse().unwrap();
 
     let mut sender: Sock =
-        Sock::new_sender(sender_addr, receiver_addr, 1e-9, Duration::from_millis(100))
+        Sock::new_sender(sender_addr, receiver_addr, 1e-5, Duration::from_millis(200))
             .expect("Failed to create sender socket!");
 
     let mut receiver: Sock = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
 
     let base_message = "Hello PRRT!";
-    let messages: usize = 100;
+    let messages: usize = 10000;
 
-    let inter_packet_delay = Duration::from_millis(5);
+    let inter_packet_delay = Duration::from_millis(1);
     let mut tc_scheduler = create_tc_scheduler();
 
     // Define barrier for thread synchronization
@@ -83,7 +83,7 @@ fn main() {
                 let min_latency_ms = min_latency_ns as f64 / 1_000_000.0;
                 let max_latency_ms = max_latency_ns as f64 / 1_000_000.0;
                 println!(
-                    "APP Received {index:4} {received}th delay={elapsed_ms:.4}, avg={avg_latency_ms:.4}, min={min_latency_ms:.4}, max={max_latency_ms:.4}"
+                    "APP Received {index:06} {received}th delay={elapsed_ms:.4}, avg={avg_latency_ms:.4}, min={min_latency_ms:.4}, max={max_latency_ms:.4}"
                 );
             } else {
                 println!("WARN: APP Received malformed message: {}", received_message);
@@ -111,13 +111,13 @@ fn main() {
             .as_nanos();
 
         // Format message: "Hello World!|INDEX|TIMESTAMP_NS"
-        let message_content = format!("{}|{:03}|{}", base_message, i, send_timestamp_ns);
+        let message_content = format!("{}|{:06}|{}", base_message, i, send_timestamp_ns);
         let bytes = message_content.as_bytes().to_vec();
 
         sender.send(bytes.clone());
 
         println!(
-            "APP Send     {}: Index {:03}, Timestamp: {} ns, Size: {} bytes",
+            "APP Send     {}: Index {:06}, Timestamp: {} ns, Size: {} bytes",
             i + 1,
             i,
             send_timestamp_ns,
@@ -149,9 +149,9 @@ fn create_tc_scheduler() -> NetworkConfigurationScheduler {
         },
         loss: LossConfig {
             kind: lltc::LossKind::GilbertElliot {
-                // 0% correlation, 50% loss for testing
-                p: 0.5,
-                r: 0.5,
+                // 0% correlation, 20% loss for testing
+                p: 0.2,
+                r: 0.8,
                 h: 0.0,
                 k: 1.0,
             },

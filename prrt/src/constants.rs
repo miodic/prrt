@@ -5,6 +5,10 @@ pub(crate) const OS_THREAD_PRIORITY: u8 = 95;
 pub(crate) const PRRT_TICK_DURATION_MICROS: u64 = 40;
 pub(crate) const PRRT_TICK_DURATION: Duration = Duration::from_micros(PRRT_TICK_DURATION_MICROS);
 
+pub(crate) const RESPONSE_DELAY: Duration = Duration::from_micros(PRRT_TICK_DURATION_MICROS * 4);
+pub(crate) const RECEIVE_DELAY: Duration = Duration::from_micros(PRRT_TICK_DURATION_MICROS * 4);
+pub(crate) const PACKET_LOSS_DETECTION_RTT_FACTOR: f64 = 1.2;
+
 pub(crate) const PRRT_DEADLINE_BUFFER: Duration =
     Duration::from_micros(PRRT_TICK_DURATION_MICROS * 4);
 
@@ -28,3 +32,7 @@ pub(crate) const TRACE_BUFFER_SIZE_POLLING: usize =
 // Set this to how many messages you expect to send over the entire flow duration.
 pub(crate) const TRACE_BUFFER_SIZE_SOURCE_MESSAGES: usize = 4 * TRACE_BUFFER_SIZE_POLLING;
 pub(crate) const TRACE_BUFFER_SIZE_PARITY_MESSAGES: usize = TRACE_BUFFER_SIZE_SOURCE_MESSAGES;
+
+pub(crate) const BINOM_MAX: usize = 257;
+pub(crate) const MAX_N: u16 = 255;
+pub(crate) const NC_LIMIT: usize = 5;

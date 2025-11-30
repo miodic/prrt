@@ -1,11 +1,10 @@
 use crate::{
-    ChannelLossModelReceiver, ChannelLossModelSender,
     constants::{
         PRRT_TICK_DURATION, SOCKET_BATCH_SIZE, TRACE_BUFFER_SIZE_PARITY_MESSAGES,
         TRACE_BUFFER_SIZE_POLLING, TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
     },
     impl_tracer,
-    model::{ChannelDelayModel, channel_loss_average_receiver::PaketLossRate},
+    model::ChannelDelayModel,
     packet::{
         BlockAckPacket, DataPacket, FeedbackPacket, PacketType, ParityPacket, SourcePacket,
         packet_buffer::PacketBuffer,
@@ -20,8 +19,8 @@ use std::{
     collections::VecDeque,
     io::ErrorKind,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
 };
@@ -47,13 +46,15 @@ pub struct Receiver {
     underlying_sock: Arc<UnderlyingSock>,
     receiver_to_decoder: Producer<DataPacket>,
     receiver_from_decoder: Consumer<(SequenceNumber, u8)>,
-    sender_loss_model: Arc<Mutex<ChannelLossModelSender>>,
     sender_delay_model: Arc<ChannelDelayModel>,
-    receiver_loss_model: Arc<Mutex<ChannelLossModelReceiver>>,
     sender_seqn_store: Arc<AtomicSequenceNumberStore>,
     receive_buffers: VecDeque<PacketBuffer>,
     send_feedback_queue: VecDeque<FeedbackPacket>,
     send_block_ack_queue: VecDeque<BlockAckPacket>,
+    receiver_delivery_count: Arc<AtomicU64>,
+    sender_delivery_count: Arc<AtomicU64>,
+    receiver_source_packets_received: u64,
+    sender_source_packets_received: Arc<AtomicU64>,
 
     tracing: ReceiverTracing,
 }
@@ -64,23 +65,25 @@ impl Receiver {
         underlying_sock: Arc<UnderlyingSock>,
         receiver_to_decoder: Producer<DataPacket>,
         receiver_from_decoder: Consumer<(SequenceNumber, u8)>,
-        sender_loss_model: Arc<Mutex<ChannelLossModelSender>>,
         sender_delay_model: Arc<ChannelDelayModel>,
-        receiver_loss_model: Arc<Mutex<ChannelLossModelReceiver>>,
         sender_seqn_store: Arc<AtomicSequenceNumberStore>,
+        receiver_delivery_count: Arc<AtomicU64>,
+        sender_delivery_count: Arc<AtomicU64>,
+        sender_source_packets_received: Arc<AtomicU64>,
     ) -> Self {
         Self {
             underlying_sock,
             receiver_to_decoder,
             receiver_from_decoder,
-            sender_loss_model,
             sender_delay_model,
-            receiver_loss_model,
             sender_seqn_store,
             receive_buffers: VecDeque::with_capacity(SOCKET_BATCH_SIZE),
             send_feedback_queue: VecDeque::new(),
             send_block_ack_queue: VecDeque::new(),
-
+            receiver_delivery_count,
+            sender_delivery_count,
+            receiver_source_packets_received: 0,
+            sender_source_packets_received,
             tracing: ReceiverTracing::new("PRRT-receiver"),
         }
     }
@@ -122,8 +125,19 @@ impl Receiver {
                                     ));
 
                                     // Generate ack from the source packet and enqueue it for batch-sending.
-                                    let plr = self.receiver_loss_model.lock().unwrap().plr();
-                                    self.send_feedback_queue.push_back(source_packet.ack(plr));
+                                    let receiver_delivery_count =
+                                        self.receiver_delivery_count.load(Ordering::Relaxed).into();
+                                    self.receiver_source_packets_received += 1;
+                                    let mut feedback = source_packet.ack();
+                                    feedback
+                                        .set_delivery_count(receiver_delivery_count)
+                                        .unwrap();
+                                    feedback
+                                        .set_source_packets_received(
+                                            self.receiver_source_packets_received.into(),
+                                        )
+                                        .unwrap();
+                                    self.send_feedback_queue.push_back(feedback);
 
                                     // Send source packet to decoder
                                     self.receiver_to_decoder
@@ -180,9 +194,12 @@ impl Receiver {
                                     let clock_offset_micros: i64 =
                                         (forward_delay as i64 - backward_delay as i64) / 2;
 
-                                    let plr: PaketLossRate = feedback_packet.plr().unwrap();
                                     let seqn: SequenceNumber =
                                         feedback_packet.ack_sequence_number().unwrap();
+                                    let sender_delivery_count: u64 =
+                                        feedback_packet.delivery_count().unwrap().into();
+                                    let sender_source_packets_received: u64 =
+                                        feedback_packet.source_packets_received().unwrap().into();
 
                                     self.tracing
                                         .feedback_packet_received
@@ -190,8 +207,13 @@ impl Receiver {
 
                                     ProtocolTime::update(clock_offset_micros, 0, t3.micros());
                                     self.sender_seqn_store.set(seqn.into());
-                                    self.sender_loss_model.lock().unwrap().update(plr);
                                     self.sender_delay_model.update(rtt_micros);
+                                    self.sender_source_packets_received.fetch_max(
+                                        sender_source_packets_received,
+                                        Ordering::Relaxed,
+                                    );
+                                    self.sender_delivery_count
+                                        .fetch_max(sender_delivery_count, Ordering::Relaxed);
                                 }
                                 // Re-use the buffer
                                 self.receive_buffers.push_back(buffer);

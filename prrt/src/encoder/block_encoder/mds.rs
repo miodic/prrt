@@ -18,7 +18,7 @@ impl BlockEncoder for CauchyMdsBlockEncoder {
     fn encode_shard(
         &self,
         col_idx: u8,
-        source_packets: &Vec<Arc<ApplicationPacket>>,
+        source_packets: &[Arc<ApplicationPacket>],
         max_len: usize,
     ) -> Vec<u8> {
         let k = source_packets.len();

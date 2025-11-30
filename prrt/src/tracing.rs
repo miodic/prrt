@@ -46,7 +46,7 @@ macro_rules! impl_tracer {
             ),+ $(,)?
         }
     ) => {
-        use crate::tracing::TracePoint;
+        use $crate::tracing::TracePoint;
 
         pub struct $struct_name {
             $(

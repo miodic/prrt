@@ -3,7 +3,6 @@ use std::sync::Arc;
 use prrt_packet_header_macro::gen_packet_from;
 
 use crate::{
-    model::channel_loss_average_receiver::PaketLossRate,
     packet::{
         BitFlag, FeedbackPacket, PacketHeader, PacketType, Padding, application::ApplicationPacket,
     },
@@ -43,14 +42,13 @@ impl SourcePacket {
         })
     }
 
-    pub fn ack(&self, plr: PaketLossRate) -> FeedbackPacket {
+    pub fn ack(&self) -> FeedbackPacket {
         let mut feedback = FeedbackPacket::new();
         feedback
             .set_ack_sequence_number(self.seq().unwrap())
             .unwrap();
         feedback.set_t0(self.t0().unwrap()).unwrap();
         feedback.set_t1(Timestamp::now()).unwrap();
-        feedback.set_plr(plr).unwrap();
         feedback
     }
 
