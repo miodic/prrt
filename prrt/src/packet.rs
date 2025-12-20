@@ -162,6 +162,36 @@ impl PacketHeader<64, 8> for U64 {
     }
 }
 
+// Generic u64 header
+pub(crate) struct Probability32 {
+    pub value: u32,
+}
+
+impl From<f64> for Probability32 {
+    fn from(value: f64) -> Self {
+        let value = (value.clamp(0.0, 1.0) * u32::MAX as f64) as u32;
+        Self { value }
+    }
+}
+
+impl From<Probability32> for f64 {
+    fn from(val: Probability32) -> f64 {
+        val.value as f64 / u32::MAX as f64
+    }
+}
+
+impl PacketHeader<32, 4> for Probability32 {
+    fn to_be_bytes(&self) -> [u8; 4] {
+        self.value.to_be_bytes()
+    }
+
+    fn from_be_bytes(bytes: [u8; 4]) -> Self {
+        Self {
+            value: u32::from_be_bytes(bytes),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Padding<const BITS: usize> {}
 

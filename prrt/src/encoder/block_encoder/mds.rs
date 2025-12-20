@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use crate::{encoder::block_encoder::BlockEncoder, packet::application::ApplicationPacket};
 
-// Import your custom MDS encoder - adjust the path as needed
 use gf_block_coder::matrix::*;
 
 #[derive(Debug)]

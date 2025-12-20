@@ -5,7 +5,7 @@ use crate::{
     types::{SequenceNumber, Timestamp},
 };
 
-// TODO: implement this properly
+// TODO: implement binary coding.
 pub(crate) mod binary;
 use binary::BinaryBlockEncoder;
 

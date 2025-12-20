@@ -5,7 +5,7 @@ use std::{
     net::SocketAddr,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::{self},
     time::{Duration, Instant},
@@ -20,7 +20,7 @@ mod receiver;
 mod sender;
 mod threading;
 mod tracing;
-mod types;
+pub mod types;
 
 use packet::DataPacket;
 
@@ -72,7 +72,7 @@ impl Sock {
     ) -> Result<Self, Error> {
         let s: UnderlyingSock = UnderlyingSock::new_sender(local_addr, remote_addr)?;
 
-        println!("Hello prrt Sock");
+        //println!("Hello prrt Sock");
         match Self::initialize_prrt(s) {
             Ok(mut s) => {
                 s.update_constraints(plr, delay);
@@ -88,7 +88,7 @@ impl Sock {
     pub fn new_receiver(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
         let s = UnderlyingSock::new_receiver(local_addr, remote_addr)?;
 
-        println!("Hello prrt Sock");
+        //println!("Hello prrt Sock");
         Self::initialize_prrt(s)
     }
 
@@ -145,9 +145,12 @@ impl Sock {
 
         // Dont make this a global, terminate should only shutdown the socket that triggered it.
         let terminate: Arc<AtomicBool> = Arc::new(AtomicBool::new(false));
-        let receiver_delivery_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0)); // TODO: rename. this is source packet count received of the receiver, after coding.
-        let sender_delivery_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
-        let sender_source_packets_received: Arc<AtomicU64> = Arc::new(AtomicU64::new(0)); // TODO: rename. this is source packet count received of the receiver, before coding.
+        // receiver state
+        let receiver_delivery_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+        let receiver_undelivered_count: Arc<AtomicU64> = Arc::new(AtomicU64::new(0));
+        // Sender state
+        let sender_e2e_plr: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
+        let sender_channel_plr: Arc<AtomicU32> = Arc::new(AtomicU32::new(0));
 
         // Sending side App -> Controller -> Sender <-> Encoder
         let (app_to_controller, controller_from_app) =
@@ -176,13 +179,18 @@ impl Sock {
             Arc::clone(&sender_delay_model),
             Arc::clone(&sender_seqn_store),
             Arc::clone(&receiver_delivery_count),
-            Arc::clone(&sender_delivery_count),
-            Arc::clone(&sender_source_packets_received),
+            Arc::clone(&sender_e2e_plr),
+            Arc::clone(&sender_channel_plr),
+            Arc::clone(&receiver_undelivered_count),
         );
         let receiver_thread = receiver.run(Arc::clone(&terminate));
 
-        let decoder =
-            decoder::Decoder::new(decoder_from_receiver, decoder_to_receiver, decoder_to_app);
+        let decoder = decoder::Decoder::new(
+            decoder_from_receiver,
+            decoder_to_receiver,
+            decoder_to_app,
+            receiver_undelivered_count,
+        );
         let decoder_thread = decoder.run(Arc::clone(&terminate));
 
         let encoder = encoder::Encoder::new(encoder_from_sender, encoder_to_sender);
@@ -202,8 +210,8 @@ impl Sock {
             controller_to_sender,
             sender_seqn_store,
             sender_delay_model,
-            sender_source_packets_received,
-            Arc::clone(&sender_delivery_count),
+            Arc::clone(&sender_e2e_plr),
+            sender_channel_plr,
         );
         let controller_thread = controller.run(Arc::clone(&terminate));
 
@@ -211,7 +219,7 @@ impl Sock {
             ThreadPriorityValue::try_from(OS_THREAD_PRIORITY).unwrap(),
         )) {
             Ok(_) => (),
-            Err(e) => println!("WARN: Could not set thread priority of PRRT-app: {e}",),
+            Err(e) => eprintln!("WARN: Could not set thread priority of PRRT-app: {e}",),
         };
 
         // Timer is used in sock.receive
@@ -268,6 +276,6 @@ impl Sock {
         let trace_dir = std::env::var("PRRT_TRACE_DIR").unwrap_or_else(|_| "traces".to_string());
         traces.dump_all_csv(&trace_dir);
 
-        println!("socket closed successfully");
+        //println!("socket closed successfully");
     }
 }

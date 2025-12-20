@@ -1,7 +1,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::JoinHandle,
 };
@@ -60,13 +60,14 @@ impl Decoder {
         decoder_from_receiver: Consumer<DataPacket>,
         decoder_to_receiver: Producer<(SequenceNumber, u8)>,
         decoder_to_app: Producer<Vec<u8>>,
+        undelivered_count: Arc<AtomicU64>,
     ) -> Self {
         Self {
             decoder_from_receiver,
             decoder_to_receiver,
             decoder_to_app,
             timewheel: LayeredTimeWheel::new(),
-            packet_store: PacketStore::new(),
+            packet_store: PacketStore::new(undelivered_count),
 
             tracing: DecoderTracing::new("PRRT-decoder"),
         }
@@ -120,7 +121,26 @@ impl Decoder {
             .timewheel_advance_end
             .record(ProtocolTime::now_raw_nanos());
 
-        for (_deadline, seqn_or_payload) in expired {
+        for (deadline, seqn_or_payload) in expired {
+            // Drop packets that are too late to be useful
+            let now = Timestamp::now();
+            if now > deadline + PRRT_DEADLINE_BUFFER.as_micros() as TimestampInnerType {
+                match &seqn_or_payload {
+                    SeqnOrPayload::SeqN(seq) => {
+                        self.tracing
+                            .decoder_to_app_drops
+                            .record((ProtocolTime::now_raw_nanos(), *seq));
+                        // Also remove from store to clean up
+                        self.packet_store.remove_source_packet(*seq);
+                    }
+                    SeqnOrPayload::Payload((_, seq)) => {
+                        self.tracing
+                            .decoder_to_app_drops
+                            .record((ProtocolTime::now_raw_nanos(), *seq));
+                    }
+                }
+                continue;
+            }
             match seqn_or_payload {
                 SeqnOrPayload::SeqN(sequence_number) => {
                     if let Some(source_packet) =
@@ -169,13 +189,18 @@ impl Decoder {
                         (true, _) => {
                             // Desync
                             // We cannot trust the deadline, meaning we fabricate one.
+                            let cloned_source_packet = source_packet.clone();
+                            self.tracing
+                                .source_packet_delivered
+                                .record((ProtocolTime::now_raw_nanos(), seq));
+                            self.forward_to_applicaton(cloned_source_packet);
+
+                            // Mark as ASAP so the timewheel expiry won't deliver it again
+                            source_packet.set_asap(BitFlag { value: 1 }).unwrap();
+
+                            // Still insert into timewheel/store for FEC purposes with fabricated deadline
                             deadline =
                                 Timestamp::now() + PRRT_TICK_DURATION_MICROS as TimestampInnerType;
-                            // update the deadline of this packet.
-                            let mut application_packet =
-                                Arc::try_unwrap(source_packet.payload).unwrap();
-                            application_packet.set_deadline(deadline).unwrap();
-                            source_packet.payload = Arc::from(application_packet);
                             self.timewheel.insert(SeqnOrPayload::SeqN(seq), deadline);
                             self.packet_store.insert_source_packet(source_packet);
                         }
@@ -220,10 +245,15 @@ impl Decoder {
                             decoded.into_iter().for_each(|(idx, application_packet)| {
                                 let sequence_number =
                                     base_sequence_number.wrapping_add(idx as SeqNInnerType);
-                                println!("Decoder decoded seq {sequence_number}");
+                                //println!("Decoder decoded seq {sequence_number}");
+
+                                // Skip if this packet was already received directly (avoid duplicates)
+                                if self.packet_store.has_source_packet(sequence_number) {
+                                    return;
+                                }
 
                                 let deadline: Timestamp = application_packet.deadline().unwrap();
-                                let payload: Vec<u8> = application_packet.payload(); // This is a No-Op, since payload_start is 0 by construction.
+                                let payload: Vec<u8> = application_packet.payload();
                                 self.timewheel.insert(
                                     SeqnOrPayload::Payload((payload, sequence_number)),
                                     deadline
