@@ -30,6 +30,7 @@ required-features = ["native"]
 prrt = { path = "../prrt", default-features = false, optional = true, features = [
     "seq24",
     "thread-priority",
+    "tracing",
 ] }
 udp = { path = "../u-sockets/udp", optional = true }
 dtls = { path = "../u-sockets/dtls", optional = true }

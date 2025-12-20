@@ -5,6 +5,14 @@ use crate::encoder::EncoderTracing;
 use crate::receiver::ReceiverTracing;
 use crate::sender::SenderTracing;
 
+/// Unified Traces struct
+/// this collects the individual thread traces, and implements the main interface for interacting with them
+/// It currently can
+/// - print basic statistics to stdout
+/// - export the traces
+///
+/// AI Disclaimer: The tracing system (TracePoint, Traces) implementation was mostly generated with AI (Claude Sonnet 4.5)
+/// and then manually revised and tested.
 pub struct Traces {
     pub receiver: ReceiverTracing,
     pub sender: SenderTracing,
@@ -179,11 +187,13 @@ impl Traces {
     pub fn dump_all_csv(&self, base_path: &str) {
         let path = std::path::Path::new(base_path);
 
-        self.controller.dump_all(&path.join("controller"));
-        self.sender.dump_all(&path.join("sender"));
-        self.encoder.dump_all(&path.join("encoder"));
-        self.receiver.dump_all(&path.join("receiver"));
-        self.decoder.dump_all(&path.join("decoder"));
+        rayon::scope(|s| {
+            s.spawn(|_| self.controller.dump_all(&path.join("controller")));
+            s.spawn(|_| self.sender.dump_all(&path.join("sender")));
+            s.spawn(|_| self.encoder.dump_all(&path.join("encoder")));
+            s.spawn(|_| self.receiver.dump_all(&path.join("receiver")));
+            s.spawn(|_| self.decoder.dump_all(&path.join("decoder")));
+        });
 
         println!("Traces dumped to {}", base_path);
     }

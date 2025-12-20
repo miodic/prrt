@@ -58,7 +58,7 @@ pub fn thread_priority(name: &str) {
         ThreadPriorityValue::try_from(OS_THREAD_PRIORITY).unwrap(),
     )) {
         Ok(_) => (),
-        Err(e) => println!("WARN: Could not set thread priority of {}: {e}", name),
+        Err(e) => eprintln!("WARN: Could not set thread priority of {}: {e}", name),
     };
 }
 
@@ -97,7 +97,7 @@ pub fn pin_thread(name: &str) {
             );
 
             if result != 0 {
-                println!(
+                eprintln!(
                     "WARN: Could not pin thread {} to core {}: errno {}",
                     name,
                     core,

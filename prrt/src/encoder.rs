@@ -107,7 +107,7 @@ impl Encoder {
                 }
             }
 
-            // Return tracing data for diagnostics
+            // Return tracing data
             self.tracing
         })
     }

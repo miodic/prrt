@@ -1,5 +1,11 @@
 use crate::decoder::block_decoder::BlockDecoder;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{self, AtomicU64},
+    },
+};
 
 use crate::{
     constants::INITIAL_PACKET_STORE_CAPACITY,
@@ -33,10 +39,11 @@ pub struct PacketStore {
     seq_store: SequenceNumberStore, // WrappingBitArray
     start: SequenceNumber,          // oldest active SequenceNumber
     end: SequenceNumber,            // points to newest+1 SequenceNumber
+    undelivered_count: Arc<AtomicU64>,
 }
 
 impl PacketStore {
-    pub fn new() -> Self {
+    pub fn new(undelivered_count: Arc<AtomicU64>) -> Self {
         Self {
             source_store: HashMap::with_capacity_and_hasher(
                 INITIAL_PACKET_STORE_CAPACITY,
@@ -53,6 +60,7 @@ impl PacketStore {
             seq_store: SequenceNumberStore::new(),
             start: 0.into(),
             end: 0.into(),
+            undelivered_count,
         }
     }
 
@@ -77,6 +85,18 @@ impl PacketStore {
             // 2. update end
             self.end = seq.wrapping_add(1);
         }
+    }
+
+    pub fn has_source_packet(&self, sequence_number: SequenceNumber) -> bool {
+        self.source_store.contains_key(&sequence_number)
+    }
+
+    pub fn get_end(&self) -> SequenceNumber {
+        self.end
+    }
+
+    pub fn get_start(&self) -> SequenceNumber {
+        self.start
     }
 
     pub fn insert_parity_packet(&mut self, parity_packet: ParityPacket) -> Option<BlockDecoder> {
@@ -212,6 +232,16 @@ impl PacketStore {
         let start: SequenceNumber = self.start;
         self.start = veil;
 
+        // Calculate undelivered packets before clearing
+        let total_in_range = start.forward_distance_to(veil) as u64;
+        let delivered_in_range = self
+            .seq_store
+            .count_ones_in_range(start.into(), veil.into()) as u64;
+        self.undelivered_count.fetch_add(
+            total_in_range - delivered_in_range,
+            atomic::Ordering::Relaxed,
+        );
+
         // cleaning up seq_store, this is a bulk operation.
         self.seq_store.clear_range(start.into(), veil.into());
         // clean up source packet
@@ -258,7 +288,7 @@ impl PacketStore {
     }
 
     pub fn remove_source_packet(&mut self, seq: SequenceNumber) -> Option<SourcePacket> {
-        self.seq_store.clear(seq.into());
+        //self.seq_store.clear(seq.into());
         self.source_store.remove(&seq)
     }
 }

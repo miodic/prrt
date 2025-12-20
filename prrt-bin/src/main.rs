@@ -86,7 +86,7 @@ fn main() {
                     "APP Received {index:06} {received}th delay={elapsed_ms:.4}, avg={avg_latency_ms:.4}, min={min_latency_ms:.4}, max={max_latency_ms:.4}"
                 );
             } else {
-                println!("WARN: APP Received malformed message: {}", received_message);
+                eprintln!("WARN: APP Received malformed message: {}", received_message);
             }
         }
     });

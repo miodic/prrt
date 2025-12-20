@@ -2,6 +2,13 @@ mod traces;
 
 pub(crate) use traces::Traces;
 
+/// Thread-local low-overhead traces. Threads own the trace buffer and must return it when joining.
+/// this implementation allocates a large buffer in memory, and allows appending records to it.
+/// It drops new records once the buffer is full.
+/// records must specify their type ´T´, and the buffer allocates sufficient memory for them.
+///
+/// AI Disclaimer: The tracing system (TracePoint, Traces) implementation was mostly generated with AI (Claude Sonnet 4.5)
+/// and then manually revised and tested.
 #[cfg(feature = "tracing")]
 pub struct TracePoint<T> {
     buffer: Box<[T]>,
@@ -26,7 +33,7 @@ impl<T> TracePoint<T> {
             self.buffer[self.position] = value;
             self.position += 1;
         } else {
-            eprintln!("Trace buffer overflow.")
+            //eprintln!("Trace buffer overflow.")
         }
     }
 
@@ -69,7 +76,13 @@ macro_rules! dump_trace {
                 timestamp: &'a u64,
                 value: String,
             }
-            let mut wtr = csv::Writer::from_path($path)?;
+
+            // Create compressed writer: File -> BufWriter -> Brotli -> CSV
+            let file = ::std::fs::File::create($path)?;
+            let buf = ::std::io::BufWriter::new(file);
+            let brotli = ::brotli::CompressorWriter::new(buf, 4096, 8, 22);
+            let mut wtr = ::csv::Writer::from_writer(brotli);
+
             for (timestamp, value) in $data {
                 let value_str = format!("{:?}", &value[..]);
                 wtr.serialize(Record {
@@ -90,7 +103,12 @@ macro_rules! dump_trace {
                 timestamp: &'a u64,
                 value: &'a V,
             }
-            let mut wtr = csv::Writer::from_path($path)?;
+
+            let file = ::std::fs::File::create($path)?;
+            let buf = ::std::io::BufWriter::new(file);
+            let brotli = ::brotli::CompressorWriter::new(buf, 4096, 8, 22);
+            let mut wtr = ::csv::Writer::from_writer(brotli);
+
             for (timestamp, value) in $data {
                 wtr.serialize(Record { timestamp, value })?;
             }
@@ -102,7 +120,11 @@ macro_rules! dump_trace {
     // Case 3: u64
     ($path:expr, $data:expr, u64) => {
         (move || -> Result<(), Box<dyn std::error::Error>> {
-            let mut wtr = csv::Writer::from_path($path)?;
+            let file = ::std::fs::File::create($path)?;
+            let buf = ::std::io::BufWriter::new(file);
+            let brotli = ::brotli::CompressorWriter::new(buf, 4096, 8, 22);
+            let mut wtr = ::csv::Writer::from_writer(brotli);
+
             wtr.write_record(&["timestamp"])?;
             for &val in $data {
                 wtr.serialize(val)?;
@@ -115,7 +137,11 @@ macro_rules! dump_trace {
     // Case 4: generic
     ($path:expr, $data:expr, $type_tokens:tt) => {
         (move || -> Result<(), Box<dyn std::error::Error>> {
-            let mut wtr = csv::Writer::from_path($path)?;
+            let file = ::std::fs::File::create($path)?;
+            let buf = ::std::io::BufWriter::new(file);
+            let brotli = ::brotli::CompressorWriter::new(buf, 4096, 8, 22);
+            let mut wtr = ::csv::Writer::from_writer(brotli);
+
             for row in $data {
                 wtr.serialize(row)?;
             }
@@ -169,20 +195,22 @@ macro_rules! impl_tracer {
                          return;
                     }
 
-                    $(
-                        {
-                            let file_name = format!("{}.csv", stringify!($trace_name));
-                            let file_path = base_path.join(file_name);
+                    rayon::scope(|s| {
+                        $(
+                            s.spawn(|_| {
+                                let file_name = format!("{}.csv.br", stringify!($trace_name));
+                                let file_path = base_path.join(file_name);
 
-                            if let Err(e) = $crate::dump_trace!(
-                                file_path.to_str().unwrap(),
-                                self.$trace_name.get(),
-                                $trace_type
-                            ) {
-                                eprintln!("Failed to dump {}: {}", stringify!($trace_name), e);
-                            }
-                        }
-                    )+
+                                if let Err(e) = $crate::dump_trace!(
+                                    file_path.to_str().unwrap(),
+                                    self.$trace_name.get(),
+                                    $trace_type
+                                ) {
+                                    eprintln!("Failed to dump {}: {}", stringify!($trace_name), e);
+                                }
+                            });
+                        )+
+                    });
                 }
                 #[cfg(not(feature = "tracing"))]
                 let _ = base_path;

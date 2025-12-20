@@ -325,10 +325,10 @@ pub fn incremental_search_arq(
     let k1_delay = (timestats.rtt).div_f32(2.) + timestats.response_delay + timestats.receive_delay;
     // 1. Trivial case: Channel is good enough without coding.
     if channel_erasure_rate <= target_erasure_rate {
-        if timestats.target_delay > k1_delay {
-            return None;
-        } else {
+        if k1_delay <= timestats.target_delay {
             return Some((1, 0, [0; NC_LIMIT + 1], 0.0, channel_erasure_rate));
+        } else {
+            return None;
         }
     }
 

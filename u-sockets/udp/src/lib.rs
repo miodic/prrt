@@ -18,12 +18,12 @@ impl Sock {
     }
 
     pub fn new_receiver(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
-        println!("Hello udp recv Sock");
+        //println!("Hello udp recv Sock");
         Self::new(local_addr, remote_addr)
     }
 
     pub fn new_sender(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
-        println!("Hello udp send Sock");
+        //println!("Hello udp send Sock");
         Self::new(local_addr, remote_addr)
     }
 

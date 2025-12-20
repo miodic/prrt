@@ -1,8 +1,9 @@
 use std::ops::{Deref, DerefMut};
 
-/// BitArray
+/// WrappingBitArray
 ///
-/// Inner type must be a Inner (u8, u32, u64)
+/// TODO: YOU MUST DEFINE LEN RELATIVE TO usize::BITS!!!! i really want const generic expressions feature to be merged, this is so annoying.
+/// Note that LEN represents the number of inner elements, not total bits within this array.
 #[derive(Debug)]
 pub struct WrappingBitArray<const LEN: usize>(pub BitArray<LEN>);
 
@@ -68,6 +69,7 @@ impl<const LEN: usize> WrappingBitArray<LEN> {
     }
 }
 
+/// Inner types must implement this.
 trait BitOperations {
     fn get_bit(self, idx: usize) -> bool;
     fn set_bit(&mut self, idx: usize);
@@ -116,7 +118,8 @@ impl BitOperations for usize {
 
 /// BitArray
 ///
-/// Inner type must be a Inner (u8, u16, u32, u64)
+/// TODO: YOU MUST DEFINE LEN RELATIVE TO usize::BITS!!!! i really want const generic expressions feature to be merged, this is so annoying.
+/// Note that LEN represents the number of inner elements, not total bits within this array.
 #[derive(Debug)]
 #[repr(align(64))]
 pub struct BitArray<const LEN: usize> {
@@ -262,7 +265,7 @@ mod tests {
                 // Choose `start` in [min, max-1] so there is always room for `end`.
                 let start = rng.random_range(min..=max);
 
-                // Choose `end` in (start, max]  ⇒  start + 1 ..= max
+                // Choose `end` in (start, max]  =>  start + 1 ..= max
                 // This guarantees `start < end`.
                 let end = rng.random_range(start..=max);
 

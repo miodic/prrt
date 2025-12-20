@@ -1,13 +1,14 @@
 use crate::{
     constants::{
-        PRRT_TICK_DURATION, SOCKET_BATCH_SIZE, TRACE_BUFFER_SIZE_PARITY_MESSAGES,
-        TRACE_BUFFER_SIZE_POLLING, TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
+        PRRT_TICK_DURATION, RX_WINDOW_CAPACITY, SOCKET_BATCH_SIZE,
+        TRACE_BUFFER_SIZE_PARITY_MESSAGES, TRACE_BUFFER_SIZE_POLLING,
+        TRACE_BUFFER_SIZE_SOURCE_MESSAGES,
     },
     impl_tracer,
-    model::ChannelDelayModel,
+    model::{ChannelDelayModel, channel_plr_model::ChannelPlrEstimator},
     packet::{
-        BlockAckPacket, DataPacket, FeedbackPacket, PacketType, ParityPacket, SourcePacket,
-        packet_buffer::PacketBuffer,
+        BlockAckPacket, DataPacket, FeedbackPacket, PacketType, ParityPacket, Probability32,
+        SourcePacket, packet_buffer::PacketBuffer,
     },
     threading::spawn_thread_with_timer,
     types::{
@@ -20,7 +21,7 @@ use std::{
     io::ErrorKind,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
     thread::JoinHandle,
 };
@@ -47,14 +48,16 @@ pub struct Receiver {
     receiver_to_decoder: Producer<DataPacket>,
     receiver_from_decoder: Consumer<(SequenceNumber, u8)>,
     sender_delay_model: Arc<ChannelDelayModel>,
+    channel_plr_model: ChannelPlrEstimator<{ RX_WINDOW_CAPACITY as usize / usize::BITS as usize }>, // default 1024 bits ~ 20ms@20us Packet interval
     sender_seqn_store: Arc<AtomicSequenceNumberStore>,
     receive_buffers: VecDeque<PacketBuffer>,
     send_feedback_queue: VecDeque<FeedbackPacket>,
     send_block_ack_queue: VecDeque<BlockAckPacket>,
     receiver_delivery_count: Arc<AtomicU64>,
-    sender_delivery_count: Arc<AtomicU64>,
-    receiver_source_packets_received: u64,
-    sender_source_packets_received: Arc<AtomicU64>,
+    sender_e2e_plr: Arc<AtomicU32>,
+    sender_channel_plr: Arc<AtomicU32>,
+    undelivered_count: Arc<AtomicU64>,
+    local_channel_plr: f64,
 
     tracing: ReceiverTracing,
 }
@@ -68,22 +71,25 @@ impl Receiver {
         sender_delay_model: Arc<ChannelDelayModel>,
         sender_seqn_store: Arc<AtomicSequenceNumberStore>,
         receiver_delivery_count: Arc<AtomicU64>,
-        sender_delivery_count: Arc<AtomicU64>,
-        sender_source_packets_received: Arc<AtomicU64>,
+        sender_e2e_plr: Arc<AtomicU32>,
+        sender_channel_plr: Arc<AtomicU32>,
+        undelivered_count: Arc<AtomicU64>,
     ) -> Self {
         Self {
             underlying_sock,
             receiver_to_decoder,
             receiver_from_decoder,
             sender_delay_model,
+            channel_plr_model: ChannelPlrEstimator::new(),
             sender_seqn_store,
             receive_buffers: VecDeque::with_capacity(SOCKET_BATCH_SIZE),
             send_feedback_queue: VecDeque::new(),
             send_block_ack_queue: VecDeque::new(),
             receiver_delivery_count,
-            sender_delivery_count,
-            receiver_source_packets_received: 0,
-            sender_source_packets_received,
+            sender_e2e_plr,
+            sender_channel_plr,
+            undelivered_count,
+            local_channel_plr: 0.0,
             tracing: ReceiverTracing::new("PRRT-receiver"),
         }
     }
@@ -119,23 +125,28 @@ impl Receiver {
                                 bytes.truncate(len);
                                 if let Ok(source_packet) = SourcePacket::from_bytes(bytes) {
                                     let source_sequence_number = source_packet.seq().unwrap();
-                                    self.tracing.source_packet_received.record((
-                                        ProtocolTime::now_raw_nanos(),
-                                        source_sequence_number,
-                                    ));
+
+                                    let now = ProtocolTime::now_raw_nanos();
+                                    self.tracing
+                                        .source_packet_received
+                                        .record((now, source_sequence_number));
+
+                                    self.channel_plr_model
+                                        .update_packet(now, source_sequence_number);
 
                                     // Generate ack from the source packet and enqueue it for batch-sending.
+                                    // 1. compute e2e erasure rate and convert it into a u32:
                                     let receiver_delivery_count =
-                                        self.receiver_delivery_count.load(Ordering::Relaxed).into();
-                                    self.receiver_source_packets_received += 1;
+                                        self.receiver_delivery_count.load(Ordering::Relaxed);
+                                    let receiver_loss_count =
+                                        self.undelivered_count.load(Ordering::Relaxed);
+                                    let e2e_plr = receiver_loss_count as f64
+                                        / (receiver_delivery_count + receiver_loss_count) as f64;
+
                                     let mut feedback = source_packet.ack();
+                                    feedback.set_e2e_plr(e2e_plr.into()).unwrap();
                                     feedback
-                                        .set_delivery_count(receiver_delivery_count)
-                                        .unwrap();
-                                    feedback
-                                        .set_source_packets_received(
-                                            self.receiver_source_packets_received.into(),
-                                        )
+                                        .set_channel_plr(self.local_channel_plr.into())
                                         .unwrap();
                                     self.send_feedback_queue.push_back(feedback);
 
@@ -196,10 +207,9 @@ impl Receiver {
 
                                     let seqn: SequenceNumber =
                                         feedback_packet.ack_sequence_number().unwrap();
-                                    let sender_delivery_count: u64 =
-                                        feedback_packet.delivery_count().unwrap().into();
-                                    let sender_source_packets_received: u64 =
-                                        feedback_packet.source_packets_received().unwrap().into();
+                                    let e2e_plr: Probability32 = feedback_packet.e2e_plr().unwrap();
+                                    let channel_plr: Probability32 =
+                                        feedback_packet.channel_plr().unwrap();
 
                                     self.tracing
                                         .feedback_packet_received
@@ -208,12 +218,9 @@ impl Receiver {
                                     ProtocolTime::update(clock_offset_micros, 0, t3.micros());
                                     self.sender_seqn_store.set(seqn.into());
                                     self.sender_delay_model.update(rtt_micros);
-                                    self.sender_source_packets_received.fetch_max(
-                                        sender_source_packets_received,
-                                        Ordering::Relaxed,
-                                    );
-                                    self.sender_delivery_count
-                                        .fetch_max(sender_delivery_count, Ordering::Relaxed);
+                                    self.sender_e2e_plr.store(e2e_plr.value, Ordering::Relaxed);
+                                    self.sender_channel_plr
+                                        .store(channel_plr.value, Ordering::Relaxed);
                                 }
                                 // Re-use the buffer
                                 self.receive_buffers.push_back(buffer);
@@ -259,6 +266,8 @@ impl Receiver {
         self.tracing
             .receive_batch_end
             .record(ProtocolTime::now_raw_nanos());
+
+        self.local_channel_plr = self.channel_plr_model.get_plr();
 
         // 2. Check if we have to acknowledge decoded packets
         while let Ok((base_seqn, k)) = self.receiver_from_decoder.pop() {

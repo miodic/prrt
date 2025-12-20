@@ -1,7 +1,7 @@
 use prrt_packet_header_macro::gen_packet_from;
 
 use crate::{
-    packet::{PacketHeader, PacketType, Padding, U64},
+    packet::{PacketHeader, PacketType, Padding, Probability32},
     types::{SequenceNumber, Timestamp},
 };
 
@@ -16,8 +16,8 @@ gen_packet_from!(FeedbackPacket(bytes) {
     t0: Timestamp,
     t1: Timestamp,
     t2: Timestamp,
-    delivery_count: U64, // TODO: cast this to f32 to save 4 bytes
-    source_packets_received: U64, // TODO: cast this to f32 to save 4 bytes
+    e2e_plr: Probability32,
+    channel_plr: Probability32,
 });
 
 impl FeedbackPacket {

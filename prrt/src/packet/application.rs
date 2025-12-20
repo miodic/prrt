@@ -8,8 +8,8 @@ use crate::types::Timestamp;
 #[derive(Debug, Clone)]
 pub struct ApplicationPacket {
     pub header: [u8; Self::PACKET_HEADER_BYTES],
-    // Payload may contain unrelated bytes of len `payload_start` as a prefix.
     pub payload: Vec<u8>,
+    // Payload may contain unrelated bytes of len `payload_start` as a prefix.
     pub payload_start: usize,
 }
 

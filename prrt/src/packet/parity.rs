@@ -20,7 +20,7 @@ gen_packet_from!(ParityPacket(bytes) {
 });
 
 impl ParityPacket {
-    pub fn new(
+    pub(crate) fn new(
         payload: &[u8],
         base_sequence_number: SequenceNumber,
         block_index: U8,
