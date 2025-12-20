@@ -28,6 +28,8 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use thread_priority::{ThreadPriority, ThreadPriorityValue, set_current_thread_priority};
 use timerfd::{SetTimeFlags, TimerFd, TimerState};
 
+#[cfg(feature = "dtls")]
+use crate::types::socket::DtlsThread;
 use crate::{
     constants::{OS_THREAD_PRIORITY, PRRT_TICK_DURATION, RINGBUFFER_CAPACITY},
     controller::{ControllerMessage, ControllerTracing},
@@ -48,6 +50,8 @@ pub struct Sock {
     controller_thread: thread::JoinHandle<ControllerTracing>,
     encoder_thread: thread::JoinHandle<EncoderTracing>,
     decoder_thread: thread::JoinHandle<DecoderTracing>,
+    #[cfg(feature = "dtls")]
+    dtls_thread: thread::JoinHandle<()>,
     app_to_controller: Producer<ControllerMessage>,
     app_from_decoder: Consumer<Vec<u8>>,
     terminate: Arc<AtomicBool>,
@@ -59,6 +63,7 @@ pub struct Sock {
 #[derive(Debug)]
 pub enum ReceiveError {
     Timeout,
+    Terminated,
 }
 
 impl Sock {
@@ -70,10 +75,14 @@ impl Sock {
         plr: f64,
         delay: Duration,
     ) -> Result<Self, Error> {
-        let s: UnderlyingSock = UnderlyingSock::new_sender(local_addr, remote_addr)?;
+        let s = UnderlyingSock::new_sender(local_addr, remote_addr)?;
 
-        //println!("Hello prrt Sock");
-        match Self::initialize_prrt(s) {
+        #[cfg(feature = "dtls")]
+        let s = Self::initialize_prrt(s.0, s.1);
+        #[cfg(not(feature = "dtls"))]
+        let s = Self::initialize_prrt(s);
+
+        match s {
             Ok(mut s) => {
                 s.update_constraints(plr, delay);
                 Ok(s)
@@ -88,8 +97,12 @@ impl Sock {
     pub fn new_receiver(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
         let s = UnderlyingSock::new_receiver(local_addr, remote_addr)?;
 
-        //println!("Hello prrt Sock");
-        Self::initialize_prrt(s)
+        #[cfg(feature = "dtls")]
+        let s = Self::initialize_prrt(s.0, s.1);
+        #[cfg(not(feature = "dtls"))]
+        let s = Self::initialize_prrt(s);
+
+        s
     }
 
     pub fn update_constraints(&mut self, plr: f64, delay: Duration) {
@@ -132,12 +145,17 @@ impl Sock {
                 }
                 if now.elapsed() > timeout {
                     return Err(ReceiveError::Timeout);
+                } else if self.terminate.load(Ordering::Relaxed) {
+                    return Err(ReceiveError::Terminated);
                 }
             }
         }
     }
 
-    fn initialize_prrt(s: UnderlyingSock) -> Result<Self, Error> {
+    fn initialize_prrt(
+        s: UnderlyingSock,
+        #[cfg(feature = "dtls")] dtls_thread: DtlsThread,
+    ) -> Result<Self, Error> {
         let underlying_sock = Arc::new(s);
         let sender_delay_model = Arc::new(ChannelDelayModel::default());
 
@@ -172,6 +190,12 @@ impl Sock {
         let (decoder_to_app, app_from_decoder) = RingBuffer::<Vec<u8>>::new(RINGBUFFER_CAPACITY);
 
         // Start all threads
+        #[cfg(feature = "dtls")]
+        let dtls_thread = {
+            // Run returns a JoinHandle, passing the same terminate flag
+            dtls_thread.run(Arc::clone(&terminate))
+        };
+
         let receiver = receiver::Receiver::new(
             underlying_sock.clone(),
             receiver_to_decoder,
@@ -242,6 +266,8 @@ impl Sock {
             controller_thread,
             encoder_thread,
             decoder_thread,
+            #[cfg(feature = "dtls")]
+            dtls_thread,
             app_to_controller,
             app_from_decoder,
             terminate,
@@ -253,6 +279,9 @@ impl Sock {
     pub fn close(self) {
         self.terminate
             .store(true, std::sync::atomic::Ordering::Relaxed);
+
+        #[cfg(feature = "dtls")]
+        self.dtls_thread.join().unwrap();
 
         let receiver_traces: ReceiverTracing = self.receiver_thread.join().unwrap();
         let sender_traces: SenderTracing = self.sender_thread.join().unwrap();
@@ -271,11 +300,10 @@ impl Sock {
             encoder_traces,
             decoder_traces,
         );
-
         traces.print_stats();
         let trace_dir = std::env::var("PRRT_TRACE_DIR").unwrap_or_else(|_| "traces".to_string());
         traces.dump_all_csv(&trace_dir);
 
-        //println!("socket closed successfully");
+        // eprintln!("socket closed successfully");
     }
 }

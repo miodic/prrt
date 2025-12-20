@@ -13,7 +13,6 @@ pub struct ParityPacket {
 gen_packet_from!(ParityPacket(bytes) {
     packet_type: PacketType,
     _pad: Padding<6>, // Field names starting with underscore dont generate accessors.
-    tsval: Timestamp,
     base_sequence_number: SequenceNumber,
     block_index: U8,
     block_k: U8,

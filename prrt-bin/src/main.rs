@@ -1,9 +1,13 @@
 use lltc::{DelayConfig, LossConfig, NetworkConfig, NetworkConfigurationScheduler};
+use prrt::ReceiveError;
 use std::{
     process::exit,
-    sync::{Arc, Barrier},
+    sync::{
+        Arc, Barrier,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, sleep},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(all(
@@ -23,12 +27,8 @@ fn main() {
     // Config
     let sender_addr = "127.0.0.1:4820".parse().unwrap();
     let receiver_addr = "127.0.0.1:4821".parse().unwrap();
-
-    let mut sender: Sock =
-        Sock::new_sender(sender_addr, receiver_addr, 1e-5, Duration::from_millis(200))
-            .expect("Failed to create sender socket!");
-
-    let mut receiver: Sock = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
+    let target_delay = Duration::from_millis(200);
+    let target_plr = 1e-5;
 
     let base_message = "Hello PRRT!";
     let messages: usize = 10000;
@@ -39,8 +39,12 @@ fn main() {
     // Define barrier for thread synchronization
     let barrier = Arc::new(Barrier::new(2));
     let barrier_clone = Arc::clone(&barrier);
+    let stop_signal = Arc::new(AtomicBool::new(false));
+    let stop_signal_receiver = Arc::clone(&stop_signal);
 
     let _receiver_thread = thread::spawn(move || {
+        let mut receiver: Sock = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
+
         // Wait for the sender to exist
         barrier_clone.wait();
 
@@ -51,9 +55,21 @@ fn main() {
         let mut max_latency_ns = 0u128;
 
         loop {
-            let buf = receiver
-                .receive_with_timeout(Duration::from_secs(5))
-                .unwrap();
+            if stop_signal_receiver.load(Ordering::Relaxed) {
+                break;
+            }
+            let buf = match receiver.receive_with_timeout(Duration::from_secs(2)) {
+                Ok(buf) => buf,
+                Err(ReceiveError::Terminated) => {
+                    eprintln!("PRRT socket terminated, shutting down.");
+                    break;
+                }
+                Err(ReceiveError::Timeout) => {
+                    println!("PRRT socket has no more data, shutting down.");
+
+                    break;
+                }
+            };
             let received_message = String::from_utf8(buf).unwrap();
 
             // Parse message format: "{base_message}|INDEX|TIMESTAMP_NS"
@@ -89,14 +105,18 @@ fn main() {
                 eprintln!("WARN: APP Received malformed message: {}", received_message);
             }
         }
+        receiver.close();
     });
+    let mut sender: Sock = Sock::new_sender(sender_addr, receiver_addr, target_plr, target_delay)
+        .expect("Failed to create sender socket!");
 
-    // Wait for the receiver to exist
+    // Wait for the receiver to exist, this implies sender and receiver connected
     barrier.wait();
 
     // Apply network configuration
     tc_scheduler.apply_next().unwrap();
 
+    let message_start_instant = Instant::now();
     // Send messages with timestamps
     for i in 0..messages {
         if i == messages / 2 {
@@ -125,16 +145,25 @@ fn main() {
         );
 
         // Pace the sending
-        sleep(inter_packet_delay);
+        let target_time = message_start_instant + inter_packet_delay * (i as u32 + 1);
+        spin_until(target_time);
     }
 
     // Wait for remaining messages to be processed
-    sleep(Duration::from_secs(2));
+    sleep(target_delay * 2);
+    stop_signal.store(true, Ordering::Relaxed);
 
     // Cleanup
     drop(tc_scheduler);
     sender.close();
     exit(0);
+}
+
+#[inline(always)]
+fn spin_until(target: Instant) {
+    while Instant::now() < target {
+        std::hint::spin_loop();
+    }
 }
 
 fn create_tc_scheduler() -> NetworkConfigurationScheduler {

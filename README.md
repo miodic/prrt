@@ -41,8 +41,12 @@ If your system does not support this, you must reduce the `TRACE_DURATION` in `s
 
 ### Dev-oneliner
 ```bash
-cargo build --bin main --release --no-default-features --features=prrt-udp; sudo setcap 'cap_sys_nice=eip' ./target/release/main; sudo ./target/release/main > stdout
+# UDP, note features are for the main binary, it defines its own prrt features in `Cargo.toml`
+cargo build --bin main --release --no-default-features --features=prrt-udp; sudo setcap 'cap_sys_nice=eip' ./target/release/main; sudo ./target/release/main
+# DTLS, note features are for the main binary, it defines its own prrt features in `Cargo.toml`
+cargo build --bin main --release --no-default-features --features=prrt-dtls; sudo setcap 'cap_sys_nice=eip' ./target/release/main; sudo ./target/release/main
 ```
+
 ### Building
 ```bash
 # Run the main.rs, requires sudo due to `tc` commands.
