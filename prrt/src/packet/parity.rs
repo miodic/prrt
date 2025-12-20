@@ -2,7 +2,7 @@ use prrt_packet_header_macro::gen_packet_from;
 
 use crate::{
     packet::{PacketHeader, PacketType, Padding, U8},
-    types::{SequenceNumber, Timestamp},
+    types::SequenceNumber,
 };
 
 #[derive(Debug, Clone)]

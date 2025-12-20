@@ -33,7 +33,7 @@ pub fn incremental_search(
         )
         .floor() as usize;
     // 2. pick efficient subroutine
-    if n_c_max == 0 {
+    if n_c_max == 0 || NC_LIMIT == 0 {
         incremental_search_fec(channel_erasure_rate, target_erasure_rate, timestats, max_kp)
     } else {
         incremental_search_arq(channel_erasure_rate, target_erasure_rate, timestats, max_kp)
@@ -54,7 +54,7 @@ pub fn incremental_search_fec(
     let mut base_k: u16 = 1;
     let mut base_p: u16 = 0;
     let mut erasure_rate: f64;
-    let mut schedule_duration =
+    let mut schedule_duration: Duration =
         (timestats.rtt).div_f32(2.) + timestats.response_delay + timestats.receive_delay;
 
     // 1. Trivial case: Channel is good enough without coding.
@@ -148,7 +148,8 @@ pub fn incremental_search_fec(
     if base_k <= base_p {
         // Optimized sub-routine for base_k <= base_p
         // iterate over k, and Find max p for k such that best_ri > p / k.
-        schedule_duration -= timestats.channel_interval.mul_f32(p as f32); // We will add all parity delays manually.
+        schedule_duration =
+            schedule_duration.saturating_sub(timestats.channel_interval.mul_f32(p as f32)); // We will add all parity delays manually.
 
         for k in best_k + 1..=(MAX_N - 1) {
             schedule_duration += timestats.source_interval;
@@ -204,7 +205,8 @@ pub fn incremental_search_fec(
     } else {
         // Optimized sub-routine for base_p < base_k
         // iterate over p, and Find max k for p such that best_ri > p / k.
-        schedule_duration -= timestats.source_interval.mul_f32(k as f32); // We will add all source delays manually.
+        schedule_duration =
+            schedule_duration.saturating_sub(timestats.source_interval.mul_f32(k as f32)); // We will add all source delays manually.
 
         for p in best_p + 1..=MAX_N - 1 {
             if k + p > MAX_N || k * p > max_kp {
@@ -439,12 +441,14 @@ pub fn incremental_search_arq(
             curr_cycle_count -= 1; // decrement curr_cycle_count
             schedule_max_cycles = curr_cycle_count; // dont allow the cycle to be created again
             // Adjust the schedule duration, one less cycle and redistribution_count less parity packets
-            schedule_duration -= timestats.packet_loss_detection_delay
-                + timestats.rtt
-                + timestats.response_delay
-                + timestats
-                    .channel_interval
-                    .mul_f64(redistribution_count as f64);
+            schedule_duration = schedule_duration.saturating_sub(
+                timestats.packet_loss_detection_delay
+                    + timestats.rtt
+                    + timestats.response_delay
+                    + timestats
+                        .channel_interval
+                        .mul_f64(redistribution_count as f64),
+            );
             // Redistribute, this adds back the parity packet delays
             for _ in 0..redistribution_count {
                 greedy_add_parity(
@@ -510,12 +514,14 @@ pub fn incremental_search_arq(
             curr_cycle_count -= 1; // decrement curr_cycle_count
             schedule_max_cycles = curr_cycle_count; // dont allow the cycle to be created again
             // Adjust the schedule duration, one less cycle and redistribution_count less parity packets
-            schedule_duration -= timestats.packet_loss_detection_delay
-                + timestats.rtt
-                + timestats.response_delay
-                + timestats
-                    .channel_interval
-                    .mul_f64(redistribution_count as f64);
+            schedule_duration = schedule_duration.saturating_sub(
+                timestats.packet_loss_detection_delay
+                    + timestats.rtt
+                    + timestats.response_delay
+                    + timestats
+                        .channel_interval
+                        .mul_f64(redistribution_count as f64),
+            );
             // Redistribute, this adds back the parity packet delays
             for _ in 0..redistribution_count {
                 greedy_add_parity(

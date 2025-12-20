@@ -16,6 +16,7 @@ mod decoder;
 mod encoder;
 mod model;
 mod packet;
+mod receive_store;
 mod receiver;
 mod sender;
 mod threading;
@@ -36,7 +37,8 @@ use crate::{
     decoder::DecoderTracing,
     encoder::{EncoderTracing, block_encoder::CodeBlock},
     model::ChannelDelayModel,
-    packet::ParityPacket,
+    packet::{ParityPacket, application::ApplicationPacket},
+    receive_store::{ReceiveStoreTracing, block_decoder::BlockDecoder},
     receiver::ReceiverTracing,
     sender::{SenderTracing, SourcePacketOrBlock},
     tracing::Traces,
@@ -50,10 +52,11 @@ pub struct Sock {
     controller_thread: thread::JoinHandle<ControllerTracing>,
     encoder_thread: thread::JoinHandle<EncoderTracing>,
     decoder_thread: thread::JoinHandle<DecoderTracing>,
+    receive_store_thread: thread::JoinHandle<ReceiveStoreTracing>,
     #[cfg(feature = "dtls")]
     dtls_thread: thread::JoinHandle<()>,
     app_to_controller: Producer<ControllerMessage>,
-    app_from_decoder: Consumer<Vec<u8>>,
+    app_from_receive_store: Consumer<Vec<u8>>,
     terminate: Arc<AtomicBool>,
     receiver_delivery_count: Arc<AtomicU64>,
     timer: TimerFd,
@@ -131,7 +134,7 @@ impl Sock {
 
     /// Receive a packet.
     pub fn receive_with_timeout(&mut self, timeout: Duration) -> Result<Vec<u8>, ReceiveError> {
-        if let Ok(res) = self.app_from_decoder.pop() {
+        if let Ok(res) = self.app_from_receive_store.pop() {
             self.receiver_delivery_count.fetch_add(1, Ordering::Relaxed);
             Ok(res)
         } else {
@@ -139,7 +142,7 @@ impl Sock {
             loop {
                 let _count = self.timer.read();
 
-                if let Ok(res) = self.app_from_decoder.pop() {
+                if let Ok(res) = self.app_from_receive_store.pop() {
                     self.receiver_delivery_count.fetch_add(1, Ordering::Relaxed);
                     return Ok(res);
                 }
@@ -183,11 +186,19 @@ impl Sock {
             RingBuffer::<(ParityPacket, Option<Timestamp>)>::new(256);
 
         // Receiving side (receiver <-> decoder) -> App
-        let (receiver_to_decoder, decoder_from_receiver) =
+        let (receiver_to_decoder, receive_store_from_receiver) =
             RingBuffer::<DataPacket>::new(RINGBUFFER_CAPACITY);
-        let (decoder_to_receiver, receiver_from_decoder) =
+        let (receive_store_to_receiver, receiver_from_receive_store) =
             RingBuffer::<(SequenceNumber, u8)>::new(RINGBUFFER_CAPACITY);
-        let (decoder_to_app, app_from_decoder) = RingBuffer::<Vec<u8>>::new(RINGBUFFER_CAPACITY);
+        let (receive_store_to_app, app_from_receive_store) =
+            RingBuffer::<Vec<u8>>::new(RINGBUFFER_CAPACITY);
+        // receive_store <-> decoder
+        let (receive_store_to_decoder, decoder_from_receive_store) =
+            RingBuffer::<(BlockDecoder, SequenceNumber, u8)>::new(RINGBUFFER_CAPACITY);
+        let (decoder_to_receive_store, receive_store_from_decoder) =
+            RingBuffer::<(Vec<(usize, ApplicationPacket)>, SequenceNumber, u8)>::new(
+                RINGBUFFER_CAPACITY,
+            );
 
         // Start all threads
         #[cfg(feature = "dtls")]
@@ -199,7 +210,7 @@ impl Sock {
         let receiver = receiver::Receiver::new(
             underlying_sock.clone(),
             receiver_to_decoder,
-            receiver_from_decoder,
+            receiver_from_receive_store,
             Arc::clone(&sender_delay_model),
             Arc::clone(&sender_seqn_store),
             Arc::clone(&receiver_delivery_count),
@@ -209,12 +220,17 @@ impl Sock {
         );
         let receiver_thread = receiver.run(Arc::clone(&terminate));
 
-        let decoder = decoder::Decoder::new(
-            decoder_from_receiver,
-            decoder_to_receiver,
-            decoder_to_app,
+        let decoder = receive_store::Decoder::new(
+            receive_store_from_receiver,
+            receive_store_to_receiver,
+            receive_store_to_app,
+            receive_store_to_decoder,
+            receive_store_from_decoder,
             receiver_undelivered_count,
         );
+        let receive_store_thread = decoder.run(Arc::clone(&terminate));
+
+        let decoder = decoder::Decoder::new(decoder_from_receive_store, decoder_to_receive_store);
         let decoder_thread = decoder.run(Arc::clone(&terminate));
 
         let encoder = encoder::Encoder::new(encoder_from_sender, encoder_to_sender);
@@ -266,10 +282,11 @@ impl Sock {
             controller_thread,
             encoder_thread,
             decoder_thread,
+            receive_store_thread,
             #[cfg(feature = "dtls")]
             dtls_thread,
             app_to_controller,
-            app_from_decoder,
+            app_from_receive_store,
             terminate,
             receiver_delivery_count,
             timer,
@@ -288,16 +305,18 @@ impl Sock {
         let controller_traces: ControllerTracing = self.controller_thread.join().unwrap();
         let encoder_traces: EncoderTracing = self.encoder_thread.join().unwrap();
         let decoder_traces: DecoderTracing = self.decoder_thread.join().unwrap();
+        let receive_store_traces: ReceiveStoreTracing = self.receive_store_thread.join().unwrap();
 
         drop(self.underlying_sock);
         drop(self.app_to_controller);
-        drop(self.app_from_decoder);
+        drop(self.app_from_receive_store);
 
         let traces = Traces::new(
             receiver_traces,
             sender_traces,
             controller_traces,
             encoder_traces,
+            receive_store_traces,
             decoder_traces,
         );
         traces.print_stats();

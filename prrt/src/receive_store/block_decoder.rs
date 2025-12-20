@@ -50,7 +50,7 @@ impl Index<usize> for DecodableBytes {
 }
 
 #[derive(Debug)]
-pub struct BlockDecoder {
+pub(crate) struct BlockDecoder {
     k: usize,
     packets: Vec<DecodableBytes>,
     open_cols: BTreeSet<usize>,

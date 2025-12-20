@@ -2,6 +2,7 @@ use crate::constants::PRRT_TICK_DURATION_MICROS;
 use crate::controller::ControllerTracing;
 use crate::decoder::DecoderTracing;
 use crate::encoder::EncoderTracing;
+use crate::receive_store::ReceiveStoreTracing;
 use crate::receiver::ReceiverTracing;
 use crate::sender::SenderTracing;
 
@@ -18,6 +19,7 @@ pub struct Traces {
     pub sender: SenderTracing,
     pub controller: ControllerTracing,
     pub encoder: EncoderTracing,
+    pub receive_store: ReceiveStoreTracing,
     pub decoder: DecoderTracing,
 }
 
@@ -27,6 +29,7 @@ impl Traces {
         sender: SenderTracing,
         controller: ControllerTracing,
         encoder: EncoderTracing,
+        receive_store: ReceiveStoreTracing,
         decoder: DecoderTracing,
     ) -> Self {
         Self {
@@ -34,6 +37,7 @@ impl Traces {
             sender,
             controller,
             encoder,
+            receive_store,
             decoder,
         }
     }
@@ -78,7 +82,16 @@ impl Traces {
                 let drops = Self::count_receiver_drops(&self.receiver);
                 Self::print_thread_stats(&self.receiver.thread_name, &stats, drops);
             }
-            // Decoder
+            // receive_store
+            if let Some(stats) = Self::compute_task_stats(
+                self.receive_store.task_start.get(),
+                self.receive_store.task_end.get(),
+                &self.receive_store.thread_name,
+            ) {
+                let drops = Self::count_receive_store_drops(&self.receive_store);
+                Self::print_thread_stats(&self.receive_store.thread_name, &stats, drops);
+            }
+            // decoder
             if let Some(stats) = Self::compute_task_stats(
                 self.decoder.task_start.get(),
                 self.decoder.task_end.get(),
@@ -104,8 +117,12 @@ impl Traces {
     fn count_encoder_drops(tracing: &EncoderTracing) -> usize {
         tracing.encoder_to_sender_drops.get().len()
     }
+    fn count_receive_store_drops(tracing: &ReceiveStoreTracing) -> usize {
+        tracing.receive_store_to_app_drops.get().len()
+            + tracing.receive_store_to_receiver_drops.get().len()
+    }
     fn count_decoder_drops(tracing: &DecoderTracing) -> usize {
-        tracing.decoder_to_app_drops.get().len() + tracing.decoder_to_receiver_drops.get().len()
+        tracing.decoder_to_receive_store_drops.get().len()
     }
 
     fn compute_task_stats(starts: &[u64], ends: &[u64], thread_name: &str) -> Option<TaskStats> {
@@ -192,6 +209,7 @@ impl Traces {
             s.spawn(|_| self.sender.dump_all(&path.join("sender")));
             s.spawn(|_| self.encoder.dump_all(&path.join("encoder")));
             s.spawn(|_| self.receiver.dump_all(&path.join("receiver")));
+            s.spawn(|_| self.receive_store.dump_all(&path.join("receive_store")));
             s.spawn(|_| self.decoder.dump_all(&path.join("decoder")));
         });
 

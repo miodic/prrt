@@ -1,4 +1,4 @@
-use crate::decoder::block_decoder::BlockDecoder;
+use crate::receive_store::block_decoder::BlockDecoder;
 use std::{
     collections::{HashMap, HashSet},
     sync::{

@@ -4,7 +4,6 @@
 The implementation now acts as a functioning prototype.
 
 Notable pending issues:
-- fix DTLS
 - variable length packet encoding
 - proper error handling, including application feedback
 - pacing, including adaptive `max_kp` platform constraint.
