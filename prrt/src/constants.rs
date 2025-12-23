@@ -2,7 +2,7 @@ use std::time::Duration;
 
 pub(crate) const OS_THREAD_PRIORITY: u8 = 95;
 
-pub(crate) const PRRT_TICK_DURATION_MICROS: u64 = 100;
+pub(crate) const PRRT_TICK_DURATION_MICROS: u64 = 50;
 pub(crate) const PRRT_TICK_DURATION: Duration = Duration::from_micros(PRRT_TICK_DURATION_MICROS);
 
 pub(crate) const RESPONSE_DELAY: Duration = Duration::from_micros(PRRT_TICK_DURATION_MICROS * 4);
@@ -25,7 +25,7 @@ pub(crate) const INITIAL_PACKET_STORE_CAPACITY: usize = 4096; // vibe constant
 pub(crate) const LAZY_CYCLE_CODING_START_OFFSET: Duration = Duration::from_micros(500);
 
 // Tracing, set buffersizes to be sufficient for TRACE_DURATION seconds of polling with 5% safety-margin
-const TRACE_DURATION: Duration = Duration::from_secs(480); // 8 minutes sounds good. Note this consumes significant amount of memory. (20gigs)
+const TRACE_DURATION: Duration = Duration::from_secs(180); // this consumes significant amounts of memory
 pub(crate) const TRACE_BUFFER_SIZE_POLLING: usize =
     ((TRACE_DURATION.as_micros() / PRRT_TICK_DURATION.as_micros()) as f64 * 1.05) as usize;
 

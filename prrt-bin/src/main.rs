@@ -1,4 +1,4 @@
-use lltc::{DelayConfig, LossConfig, NetworkConfig, NetworkConfigurationScheduler};
+use lltc::{DelayConfig, LossConfig, LossKind, NetworkConfig, NetworkConfigurationScheduler};
 use prrt::ReceiveError;
 use std::{
     process::exit,
@@ -22,11 +22,15 @@ use udp::Sock;
 #[cfg(feature = "dtls")]
 use dtls::Sock;
 
+const SENDER_PORT: u16 = 4820;
+const RECEIVER_PORT: u16 = 4821;
+
 /// Performance benchmark with timestamp tracking
 fn main() {
     // Config
-    let sender_addr = "127.0.0.1:4820".parse().unwrap();
-    let receiver_addr = "127.0.0.1:4821".parse().unwrap();
+    let sender_addr = format!("127.0.0.1:{}", SENDER_PORT).parse().unwrap();
+    let receiver_addr = format!("127.0.0.1:{}", RECEIVER_PORT).parse().unwrap();
+
     let target_delay = Duration::from_millis(200);
     let target_plr = 1e-5;
 
@@ -169,16 +173,17 @@ fn spin_until(target: Instant) {
 fn create_tc_scheduler() -> NetworkConfigurationScheduler {
     let mut scheduler = NetworkConfigurationScheduler::new();
 
-    // Create test configurations for benchmarking
+    // Config 1: rate=0.2, correlation=0.8
     let config1 = NetworkConfig {
         device: "lo".to_string(),
+        sender_port: Some(SENDER_PORT),
+        receiver_port: Some(RECEIVER_PORT),
         delay: DelayConfig {
             time: Duration::from_millis(10),
             ..Default::default()
         },
         loss: LossConfig {
-            kind: lltc::LossKind::GilbertElliot {
-                // 0% correlation, 20% loss for testing
+            kind: LossKind::GilbertElliot {
                 p: 0.2,
                 r: 0.8,
                 h: 0.0,
@@ -186,23 +191,26 @@ fn create_tc_scheduler() -> NetworkConfigurationScheduler {
             },
             ..Default::default()
         },
-        ..Default::default()
     };
 
+    // Config 2: rate=0.5, correlation=0.2
     let config2 = NetworkConfig {
         device: "lo".to_string(),
+        sender_port: Some(SENDER_PORT),
+        receiver_port: Some(RECEIVER_PORT),
         delay: DelayConfig {
             time: Duration::from_millis(10),
             ..Default::default()
         },
         loss: LossConfig {
-            kind: lltc::LossKind::Random {
-                rate: 0.5,
-                correlation: 0.2,
+            kind: LossKind::GilbertElliot {
+                p: 0.4,
+                r: 0.4,
+                h: 0.0,
+                k: 1.0,
             },
             ..Default::default()
         },
-        ..Default::default()
     };
 
     scheduler.queue(config1);
