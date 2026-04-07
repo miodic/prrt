@@ -1,0 +1,9 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "prrt_py"
+version = "0.1.0"
+requires-python = ">=3.8"                # i tested this with 3.13.11, no guarantee for the other versions.
+description = "Python bindings for PRRT"

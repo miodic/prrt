@@ -1,0 +1,22 @@
+[package]
+name = "prrt_py"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "prrt_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.28.3", features = ["extension-module"] }
+prrt = { path = "../prrt" }
+lltc = { path = "../lltc" }
+
+[features]
+default = ["prrt-udp"]
+
+prrt-udp = ["prrt/udp"]
+prrt-dtls = ["prrt/dtls"]
+tracing = ["prrt/tracing"]
+thread-pinning = ["prrt/thread-pinning"]
+thread-priority = ["prrt/thread-priority"]

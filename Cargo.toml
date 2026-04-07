@@ -9,6 +9,7 @@ members = [
     "coding/gf_block_coder",
     "coding/gf_block_coder/gf",
     "proc_macros/prrt_packet_header_macro",
+    "python",
 ]
 
 
