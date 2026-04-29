@@ -77,6 +77,7 @@ pub fn gf8_vandermonde_matrix(elements: &[u8], k: usize) -> Vec<Vec<u8>> {
 }
 
 /// Matrix Inversion using Gauss-Jordan elimination in GF(2^8)
+#[allow(clippy::needless_range_loop)]
 pub fn gf8_matrix_invert(matrix: &[Vec<u8>]) -> Option<Vec<Vec<u8>>> {
     let n = matrix.len();
     if n == 0 || matrix[0].len() != n {

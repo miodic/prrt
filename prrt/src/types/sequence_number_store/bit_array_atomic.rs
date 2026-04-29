@@ -2,8 +2,17 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// AtomicWrappingBitArray
+///
+/// TODO: YOU MUST DEFINE LEN RELATIVE TO usize::BITS!!!! i really want const generic expressions feature to be merged, this is so annoying.
+/// Note that LEN represents the number of inner elements, not total bits within this array.
 #[derive(Debug)]
 pub struct AtomicWrappingBitArray<const LEN: usize>(pub AtomicBitArray<LEN>);
+
+impl<const LEN: usize> Default for AtomicWrappingBitArray<LEN> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl<const LEN: usize> Deref for AtomicWrappingBitArray<LEN> {
     type Target = AtomicBitArray<LEN>;
@@ -67,6 +76,7 @@ impl<const LEN: usize> AtomicWrappingBitArray<LEN> {
     }
 }
 
+/// inner types must implement this.
 trait BitOperations {
     fn get_bit(&self, idx: usize) -> bool;
     fn set_bit(&self, idx: usize);
@@ -115,6 +125,8 @@ impl BitOperations for AtomicUsize {
 
 /// AtomicBitArray
 ///
+/// TODO: YOU MUST DEFINE LEN RELATIVE TO usize::BITS!!!! i really want const generic expressions feature to be merged, this is so annoying.
+/// Note that LEN represents the number of inner elements, not total bits within this array.
 #[derive(Debug)]
 #[repr(align(64))]
 pub struct AtomicBitArray<const LEN: usize> {

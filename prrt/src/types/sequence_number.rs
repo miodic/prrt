@@ -34,6 +34,7 @@ pub(crate) type SeqNInnerType = u32;
 pub(crate) type SeqNInnerType = u64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "tracing", derive(serde::Serialize))]
 pub struct SequenceNumber(SeqNInnerType);
 
 impl PacketHeader<SEQUENCE_NUMBER_BITS, { SEQUENCE_NUMBER_BITS.div_ceil(8) }> for SequenceNumber {
@@ -155,7 +156,7 @@ impl PartialOrd for SequenceNumber {
 
 impl Ord for SequenceNumber {
     fn cmp(&self, other: &Self) -> Ordering {
-        let diff = self.0.wrapping_sub(other.0);
+        let diff = self.0.wrapping_sub(other.0) & Self::MASK; 
         let half_space = Self::HALF_SPACE;
         if diff == 0 {
             Ordering::Equal

@@ -5,7 +5,7 @@ static DRIFT_RATE: AtomicI64 = AtomicI64::new(0); // ppb (parts per billion)
 const ONE_BILLION: i64 = 1_000_000_000;
 static LAST_SYNC_TIME: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) struct ProtocolTime;
+pub struct ProtocolTime;
 
 impl ProtocolTime {
     #[inline(always)]

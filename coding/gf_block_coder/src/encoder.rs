@@ -27,6 +27,7 @@ impl BlockEncoder {
     }
 
     /// Encode the source packets to produce p parity packets.
+    #[allow(clippy::needless_range_loop)]
     pub fn encode(&mut self, p: usize) -> Vec<Vec<u8>> {
         let k = self.packets.len();
         let _n = k + p;
@@ -62,6 +63,7 @@ impl BlockEncoder {
     /// Encode a single parity shard at block position k + col_idx
     ///
     /// TODO: variable length packet encoding
+    #[allow(clippy::needless_range_loop)]
     pub fn encode_shard(col_idx: u8, source_packets: &[Vec<u8>], max_len: usize) -> Vec<u8> {
         let k = source_packets.len();
 

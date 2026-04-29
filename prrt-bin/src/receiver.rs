@@ -25,16 +25,19 @@ fn main() {
 
     for i in 0..packets {
         let message = receiver
-            .receive_with_timeout(Duration::from_secs(5))
-            .unwrap();
+            .receive_with_timeout(Duration::from_secs(10))
+            .expect("Timeout, you need to start the sender faster, or increase the 10 second timeout in prrt-bin/receiver.rs");
         let len = message.len();
         println!(
             "Received {i:04} {:?} of {len} bytes",
             String::from_utf8(message).unwrap()
         );
     }
-
+    receiver.update_constraints(0.001, Duration::from_millis(50));
     let message = "done";
     receiver.send(message.as_bytes().to_vec());
     println!("Send: {message}",);
+
+    // Sleep before tearing down threads to allow the "done" to actually be send.
+    std::thread::sleep(Duration::from_millis(100));
 }

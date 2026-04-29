@@ -1,4 +1,4 @@
-use std::{ops::Index, sync::Arc};
+use std::sync::Arc;
 
 use crate::packet::{ParityPacket, application::ApplicationPacket};
 
@@ -31,16 +31,12 @@ impl DecodableBytes {
             DecodableBytes::None => 0,
         }
     }
-}
 
-// Read only access.
-impl Index<usize> for DecodableBytes {
-    type Output = u8;
-    fn index(&self, idx: usize) -> &Self::Output {
-        match &self {
-            DecodableBytes::SourcePacket(application_packet) => &application_packet[idx],
+    pub fn virtual_byte(&self, idx: usize) -> u8 {
+        match self {
+            DecodableBytes::SourcePacket(app_packet) => app_packet.virtual_byte(idx),
             DecodableBytes::ParityPacket(parity_packet) => {
-                &parity_packet.bytes[ParityPacket::PACKET_HEADER_BYTES + idx]
+                parity_packet.bytes[ParityPacket::PACKET_HEADER_BYTES + idx]
             }
             DecodableBytes::None => {
                 panic!("Tried to read bytes from nonexisting packet.")
@@ -49,8 +45,9 @@ impl Index<usize> for DecodableBytes {
     }
 }
 
+
 #[derive(Debug)]
-pub struct BlockDecoder {
+pub(crate) struct BlockDecoder {
     k: usize,
     packets: Vec<DecodableBytes>,
     open_cols: BTreeSet<usize>,
@@ -228,18 +225,19 @@ impl BlockDecoder {
             }
         }
 
-        // allocate packets that need to be decoded. With ApplicationPacket header and payload separation to eliminate shifts.
-        let mut decoded_packets: Vec<(usize, ApplicationPacket)> = (0..self.k)
+        // allocate packets that need to be decoded.
+        let mut decoded_packets: Vec<(usize, [u8; 2], ApplicationPacket)> = (0..self.k)
             .filter_map(|i| {
                 if self.column_ids[i] >= self.k {
+                    let max_possible_bytes = self.parity_packet_length.saturating_sub(2);
                     Some((
                         i,
+                        [0u8; 2], // Temporary storage for the virtual length prefix
                         ApplicationPacket {
                             header: [0u8; ApplicationPacket::PACKET_HEADER_BYTES],
                             payload: vec![
                                 0u8;
-                                self.parity_packet_length
-                                    - ApplicationPacket::PACKET_HEADER_BYTES
+                                max_possible_bytes.saturating_sub(ApplicationPacket::PACKET_HEADER_BYTES)
                             ],
                             payload_start: 0,
                         },
@@ -250,17 +248,50 @@ impl BlockDecoder {
             })
             .collect();
 
-        // reconstruct non-systematic packets to `decoded_packets` with `inverted_matrix`:v
+        // reconstruct non-systematic packets
         for r in 0..self.parity_packet_length {
-            for (i, packet) in &mut decoded_packets {
+            for (i, len_bytes, packet) in &mut decoded_packets {
                 let mut rec = 0u8;
+                #[allow(clippy::needless_range_loop)]
                 for j in 0..self.k {
-                    rec ^= gf8_mul(self.packets[j][r], inverted_matrix[*i][j]);
+                    rec ^= gf8_mul(self.packets[j].virtual_byte(r), inverted_matrix[*i][j]);
                 }
-                packet[r] = rec;
+                
+                if r == 0 {
+                    len_bytes[0] = rec;
+                } else if r == 1 {
+                    len_bytes[1] = rec;
+                } else {
+                    // r >= 2 maps directly to the actual packet bytes due to 2-byte prefix length
+                    let packet_idx = r - 2;
+                    packet[packet_idx] = rec;
+                }
             }
         }
 
-        Ok(decoded_packets)
+        // Strip the padding by truncating the vectors to their decoded original lengths
+        let final_packets: Vec<(usize, ApplicationPacket)> = decoded_packets
+            .into_iter()
+            .filter_map(|(i, len_bytes, mut packet)| {
+                let orig_len = ((len_bytes[0] as usize) << 8) | (len_bytes[1] as usize);
+                let max_possible_len = self.parity_packet_length.saturating_sub(2);
+                
+                // corruption check
+                if orig_len <= max_possible_len {
+                    // Calculate how long the payload should actually be
+                    let target_payload_len = orig_len.saturating_sub(ApplicationPacket::PACKET_HEADER_BYTES);
+                    
+                    // no reallocation
+                    packet.payload.truncate(target_payload_len);
+                    
+                    Some((i, packet))
+                } else {
+                    // Packet length was corrupted beyond the block boundary
+                    None
+                }
+            })
+            .collect();
+
+        Ok(final_packets)
     }
 }

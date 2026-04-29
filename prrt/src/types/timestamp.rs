@@ -88,3 +88,21 @@ impl Sub<TimestampInnerType> for Timestamp {
         }
     }
 }
+
+impl PartialOrd for Timestamp {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Timestamp {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if self.value == other.value {
+            std::cmp::Ordering::Equal
+        } else if self.is_after(*other) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Less
+        }
+    }
+}

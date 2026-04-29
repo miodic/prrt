@@ -1,9 +1,11 @@
-use lltc::{DelayConfig, LossConfig, NetworkConfig, NetworkConfigurationScheduler};
+use lltc::{DelayConfig, LossConfig, LossKind, NetworkConfig, NetworkConfigurationScheduler};
+use caps::{CapSet, Capability};
+use prrt::ReceiveError;
 use std::{
-    process::exit,
-    sync::{Arc, Barrier},
-    thread::{self, sleep},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    error::Error, process::exit, sync::{
+        Arc, Barrier,
+        atomic::{AtomicBool, Ordering},
+    }, thread::{self, sleep}, time::{Duration, Instant, SystemTime, UNIX_EPOCH}
 };
 
 #[cfg(all(
@@ -18,19 +20,23 @@ use udp::Sock;
 #[cfg(feature = "dtls")]
 use dtls::Sock;
 
+const SENDER_PORT: u16 = 4820;
+const RECEIVER_PORT: u16 = 4821;
+
 /// Performance benchmark with timestamp tracking
 fn main() {
+    if let Err(e) = enable_ambient_capabilities() {
+        eprintln!("Capability Initialization Failed: {}", e);
+        std::process::exit(1);
+    }
     // Config
-    let sender_addr = "127.0.0.1:4820".parse().unwrap();
-    let receiver_addr = "127.0.0.1:4821".parse().unwrap();
+    let sender_addr = format!("127.0.0.1:{}", SENDER_PORT).parse().unwrap();
+    let receiver_addr = format!("127.0.0.1:{}", RECEIVER_PORT).parse().unwrap();
 
-    let mut sender: Sock =
-        Sock::new_sender(sender_addr, receiver_addr, 1e-5, Duration::from_millis(200))
-            .expect("Failed to create sender socket!");
+    let target_delay = Duration::from_millis(200);
+    let target_plr = 1e-5;
 
-    let mut receiver: Sock = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
-
-    let base_message = "Hello PRRT!";
+    let _base_message = "Hello PRRT!";
     let messages: usize = 10000;
 
     let inter_packet_delay = Duration::from_millis(1);
@@ -39,8 +45,12 @@ fn main() {
     // Define barrier for thread synchronization
     let barrier = Arc::new(Barrier::new(2));
     let barrier_clone = Arc::clone(&barrier);
+    let stop_signal = Arc::new(AtomicBool::new(false));
+    let stop_signal_receiver = Arc::clone(&stop_signal);
 
     let _receiver_thread = thread::spawn(move || {
+        let mut receiver: Sock = Sock::new_receiver(receiver_addr, sender_addr).unwrap();
+
         // Wait for the sender to exist
         barrier_clone.wait();
 
@@ -51,17 +61,41 @@ fn main() {
         let mut max_latency_ns = 0u128;
 
         loop {
-            let buf = receiver
-                .receive_with_timeout(Duration::from_secs(5))
-                .unwrap();
+            if stop_signal_receiver.load(Ordering::Relaxed) {
+                break;
+            }
+            let buf = match receiver.receive_with_timeout(Duration::from_secs(2)) {
+                Ok(buf) => buf,
+                Err(ReceiveError::Terminated) => {
+                    eprintln!("PRRT socket terminated, shutting down.");
+                    break;
+                }
+                Err(ReceiveError::Timeout) => {
+                    println!("PRRT socket has no more data, shutting down.");
+
+                    break;
+                }
+            };
             let received_message = String::from_utf8(buf).unwrap();
 
             // Parse message format: "{base_message}|INDEX|TIMESTAMP_NS"
             let split: Vec<&str> = received_message.split('|').collect();
             if split.len() >= 3 {
-                let _msg = split[0];
-                let index = split[1];
+                let payload = split[0];
+                let index_str = split[1];
                 let sent_timestamp_ns: u128 = split[2].parse().unwrap_or(0);
+
+                // Panic if variable length check fails to make it really obvious.
+                let index: usize = index_str.parse().unwrap_or_else(|_| {
+                    panic!("Failed to parse index from string: '{}'", index_str);
+                });
+                let expected_payload = "A".repeat(index % 100);
+                if payload != expected_payload {
+                    panic!(
+                        "Data corruption detected at index {}! Expected payload of length {}, got length {}. \nExpected: '{}'\nGot: '{}'",
+                        index, expected_payload.len(), payload.len(), expected_payload, payload
+                    );
+                }
 
                 // Calculate elapsed time
                 let current_timestamp_ns = SystemTime::now()
@@ -86,17 +120,21 @@ fn main() {
                     "APP Received {index:06} {received}th delay={elapsed_ms:.4}, avg={avg_latency_ms:.4}, min={min_latency_ms:.4}, max={max_latency_ms:.4}"
                 );
             } else {
-                println!("WARN: APP Received malformed message: {}", received_message);
+                eprintln!("WARN: APP Received malformed message: {}", received_message);
             }
         }
+        receiver.close();
     });
+    let mut sender: Sock = Sock::new_sender(sender_addr, receiver_addr, target_plr, target_delay)
+        .expect("Failed to create sender socket!");
 
-    // Wait for the receiver to exist
+    // Wait for the receiver to exist, this implies sender and receiver connected
     barrier.wait();
 
     // Apply network configuration
     tc_scheduler.apply_next().unwrap();
 
+    let message_start_instant = Instant::now();
     // Send messages with timestamps
     for i in 0..messages {
         if i == messages / 2 {
@@ -111,8 +149,10 @@ fn main() {
             .as_nanos();
 
         // Format message: "Hello World!|INDEX|TIMESTAMP_NS"
-        let message_content = format!("{}|{:06}|{}", base_message, i, send_timestamp_ns);
+        let variable_payload = "A".repeat(i % 100);
+        let message_content = format!("{}|{:06}|{}", variable_payload, i, send_timestamp_ns);
         let bytes = message_content.as_bytes().to_vec();
+
 
         sender.send(bytes.clone());
 
@@ -125,11 +165,13 @@ fn main() {
         );
 
         // Pace the sending
-        sleep(inter_packet_delay);
+        let target_time = message_start_instant + inter_packet_delay * (i as u32 + 1);
+        spin_until(target_time);
     }
 
     // Wait for remaining messages to be processed
-    sleep(Duration::from_secs(2));
+    sleep(target_delay * 2);
+    stop_signal.store(true, Ordering::Relaxed);
 
     // Cleanup
     drop(tc_scheduler);
@@ -137,46 +179,78 @@ fn main() {
     exit(0);
 }
 
+#[inline(always)]
+fn spin_until(target: Instant) {
+    while Instant::now() < target {
+        std::hint::spin_loop();
+    }
+}
+
 fn create_tc_scheduler() -> NetworkConfigurationScheduler {
     let mut scheduler = NetworkConfigurationScheduler::new();
 
-    // Create test configurations for benchmarking
+    // Config 1: rate=0.2, correlation=0.8
     let config1 = NetworkConfig {
         device: "lo".to_string(),
+        sender_port: Some(SENDER_PORT),
+        receiver_port: Some(RECEIVER_PORT),
         delay: DelayConfig {
             time: Duration::from_millis(10),
-            ..Default::default()
         },
         loss: LossConfig {
-            kind: lltc::LossKind::GilbertElliot {
-                // 0% correlation, 20% loss for testing
+            kind: LossKind::GilbertElliot {
                 p: 0.2,
                 r: 0.8,
                 h: 0.0,
                 k: 1.0,
             },
-            ..Default::default()
         },
-        ..Default::default()
     };
 
+    // Config 2: rate=0.5, correlation=0.2
     let config2 = NetworkConfig {
         device: "lo".to_string(),
+        sender_port: Some(SENDER_PORT),
+        receiver_port: Some(RECEIVER_PORT),
         delay: DelayConfig {
             time: Duration::from_millis(10),
-            ..Default::default()
         },
         loss: LossConfig {
-            kind: lltc::LossKind::Random {
-                rate: 0.5,
-                correlation: 0.2,
+            kind: LossKind::GilbertElliot {
+                p: 0.4,
+                r: 0.4,
+                h: 0.0,
+                k: 1.0,
             },
-            ..Default::default()
         },
-        ..Default::default()
     };
 
     scheduler.queue(config1);
     scheduler.queue(config2);
     scheduler
+}
+
+
+
+fn enable_ambient_capabilities() -> Result<(), Box<dyn Error>> {
+    let required_caps = vec![Capability::CAP_NET_ADMIN, Capability::CAP_SYS_NICE];
+    for cap in required_caps {
+        // Check if the file has the capability permitted
+        if !caps::has_cap(None, CapSet::Permitted, cap)? {
+            return Err(format!("Missing capability {:?}. Did you run setcap?", cap).into());
+        }
+
+        // Add to Inheritable set
+        let mut inheritable = caps::read(None, CapSet::Inheritable)?;
+        inheritable.insert(cap);
+        caps::set(None, CapSet::Inheritable, &inheritable)?;
+
+        // Add to Ambient set (so child processes like `tc` inherit it)
+        let mut ambient = caps::read(None, CapSet::Ambient)?;
+        ambient.insert(cap);
+        if let Err(e) = caps::set(None, CapSet::Ambient, &ambient) {
+            eprintln!("Warning: Failed to set ambient capability {:?}: {}", cap, e);
+        }
+    }
+    Ok(())
 }

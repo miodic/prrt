@@ -48,6 +48,12 @@ pub struct LayeredTimeWheel<T> {
     pub element_count: usize,
 }
 
+impl<T: std::fmt::Debug> Default for LayeredTimeWheel<T> {
+    fn default() -> Self {
+         Self::new()
+    }
+}
+
 impl<T: std::fmt::Debug> LayeredTimeWheel<T> {
     pub fn new() -> Self {
         let wheels = array::from_fn(|_| array::from_fn(|_| Vec::new()));

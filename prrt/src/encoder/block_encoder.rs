@@ -5,7 +5,7 @@ use crate::{
     types::{SequenceNumber, Timestamp},
 };
 
-// TODO: implement this properly
+// TODO: implement binary coding.
 pub(crate) mod binary;
 use binary::BinaryBlockEncoder;
 
@@ -103,9 +103,10 @@ impl CodeBlock {
 
     /// Encode a specific shard
     pub fn encode_shard(&self, idx: u8) -> ParityPacket {
+        let virtual_len = self.max_len + 2;
         let parity_shard = self
             .encoder
-            .encode_shard(idx, &self.source_packets, self.max_len);
+            .encode_shard(idx, &self.source_packets, virtual_len);
 
         ParityPacket::new(
             &parity_shard,

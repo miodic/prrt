@@ -8,8 +8,8 @@ use crate::types::Timestamp;
 #[derive(Debug, Clone)]
 pub struct ApplicationPacket {
     pub header: [u8; Self::PACKET_HEADER_BYTES],
-    // Payload may contain unrelated bytes of len `payload_start` as a prefix.
     pub payload: Vec<u8>,
+    // Payload may contain unrelated bytes of len `payload_start` as a prefix.
     pub payload_start: usize,
 }
 
@@ -44,6 +44,24 @@ impl ApplicationPacket {
             payload: bytes,
             payload_start: start + Self::PACKET_HEADER_BYTES,
         })
+    }
+
+    /// Access a byte as if the packet was serialized with a 2-byte length prefix 
+    /// and infinite zero-padding at the end.
+    pub fn virtual_byte(&self, idx: usize) -> u8 {
+        let len = self.len();
+        if idx == 0 {
+            (len >> 8) as u8
+        } else if idx == 1 {
+            (len & 0xFF) as u8
+        } else {
+            let data_idx = idx - 2;
+            if data_idx < len {
+                self[data_idx] // Relies on your existing Index trait
+            } else {
+                0 // Implicit zero-padding
+            }
+        }
     }
 
     pub fn payload(mut self) -> Vec<u8> {
