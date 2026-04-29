@@ -5,7 +5,6 @@ use std::process::Command;
 use std::time::Duration;
 
 /// NetworkConfig
-/// You can use `NetworkConfig {..default()}` to use default values for unset paramters when constructing.
 ///
 /// Documentation and parameter explanation:
 /// https://www.man7.org/linux/man-pages/man8/tc-netem.8.html
@@ -14,299 +13,289 @@ use std::time::Duration;
 /// tc allows setting delays up to `us` accuracy.
 /// it might be possible to achieve low microsecond accuarcy using ipc.
 ///
-
+/// The lltc wrapper was written with heavy generative AI assistence of Gemini 3 pro thinking,
+/// and manually reviewed and revised by me.
 #[derive(Debug)]
 pub struct NetworkConfig {
     pub device: String,
-    pub limit: u32,
     pub delay: DelayConfig,
     pub loss: LossConfig,
-    pub corrupt: CorruptConfig,
-    pub duplicate: DuplicateConfig,
-    pub reorder: ReorderConfig,
-    pub rate: RateConfig,
-    pub seed: Option<u64>,
-}
-
-#[derive(Debug)]
-pub struct DelayConfig {
-    pub time: Duration,
-    pub jitter: Duration,
-    pub correlation: f32,
-    pub distribution: Distribution,
-}
-
-#[derive(Debug)]
-pub struct LossConfig {
-    pub kind: LossKind,
-    pub ecn: bool,
-}
-
-#[derive(Debug)]
-pub enum LossKind {
-    Random {
-        rate: f32,
-        correlation: f32,
-    },
-    State {
-        p13: f32,
-        p31: f32,
-        p32: f32,
-        p23: f32,
-        p14: f32,
-    },
-    GilbertElliot {
-        p: f32,
-        r: f32,
-        h: f32,
-        k: f32,
-    },
-}
-
-#[derive(Debug)]
-pub struct CorruptConfig {
-    pub rate: f32,
-    pub correlation: f32,
-}
-
-#[derive(Debug)]
-pub struct DuplicateConfig {
-    pub rate: f32,
-    pub correlation: f32,
-}
-
-#[derive(Debug)]
-pub struct ReorderConfig {
-    pub rate: f32,
-    pub correlation: f32,
-    pub gap: u32,
-}
-
-#[derive(Debug, Default)]
-pub struct RateConfig {
-    pub bitrate: u64,
-    pub packet_overhead: i32,
-    pub cell_size: u32,
-    pub cell_overhead: i32,
-}
-
-#[derive(Debug)]
-pub enum Distribution {
-    Uniform,
-    Normal,
-    Pareto,
-    ParetoNormal,
-    File(String),
+    pub sender_port: Option<u16>,
+    pub receiver_port: Option<u16>,
 }
 
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
             device: String::from("lo"),
-            limit: 15000, // LIMIT = (Bandwidth * Delay * Safety_Factor) / (MTU * 8)
             delay: DelayConfig::default(),
             loss: LossConfig::default(),
-            corrupt: CorruptConfig::default(),
-            duplicate: DuplicateConfig::default(),
-            reorder: ReorderConfig::default(),
-            rate: RateConfig::default(),
-            seed: None,
+            sender_port: None,
+            receiver_port: None,
         }
     }
+}
+
+impl NetworkConfig {
+    /// Helper to execute TC commands
+    fn run_tc(&self, args: &[&str]) -> Result<(), Box<dyn Error>> {
+        let output = Command::new("tc").args(args).output()?;
+        if !output.status.success() {
+            let error = String::from_utf8_lossy(&output.stderr);
+            // Ignore benign errors during setup/teardown if acceptable
+            if !error.contains("No such file or directory") && !error.contains("File exists") {
+                return Err(format!("tc error: {}\n cmd: tc {:?}", error, args).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Helper to generate netem parameter string
+    fn get_netem_params(&self, include_loss: bool) -> Result<String, Box<dyn Error>> {
+        let mut params = String::from("limit 15000");
+
+        if self.delay.time.as_micros() > 0 {
+            write!(params, " delay {}us", self.delay.time.as_micros())?;
+        }
+
+        if include_loss {
+            match &self.loss.kind {
+                LossKind::GilbertElliot { p, r, h, k } => {
+                    write!(params, " loss gemodel {}%", p * 100.0)?;
+                    if *r > 0.0 {
+                        write!(params, " {}%", r * 100.0)?;
+                    }
+                    if *h > 0.0 {
+                        write!(params, " {}%", h * 100.0)?;
+                    }
+                    if *k > 0.0 {
+                        write!(params, " {}%", k * 100.0)?;
+                    }
+                }
+            }
+        }
+        Ok(params)
+    }
+
+    /// Initial Setup: Deletes root, adds PRIO, filters, and initial NETEM qdiscs
+    pub fn apply_init(&self) -> Result<(), Box<dyn Error>> {
+        // 1. Clean slate
+        let _ = self.run_tc(&["qdisc", "del", "dev", &self.device, "root"]);
+
+        if let (Some(sport), Some(dport)) = (self.sender_port, self.receiver_port) {
+            // Asymmetric Setup
+
+            // Root PRIO: Unclassified -> Band 2 (1:3) [No Shape]
+            // Band 0 (1:1) -> Sender -> Receiver [Shape]
+            // Band 1 (1:2) -> Receiver -> Sender [Shape]
+            let priomap = "2 2 2 2 2 2 2 2 2 2 2 2 2 2 2 2";
+            let prio_cmd = format!("bands 3 priomap {}", priomap);
+            let mut root_args = vec![
+                "qdisc",
+                "add",
+                "dev",
+                &self.device,
+                "root",
+                "handle",
+                "1:",
+                "prio",
+            ];
+            root_args.extend(prio_cmd.split_whitespace());
+            self.run_tc(&root_args)?;
+
+            // Band 0 (1:1) Initial NETEM (Handle 10:)
+            let params_lossy = self.get_netem_params(true)?;
+            let mut band0_args = vec![
+                "qdisc",
+                "add",
+                "dev",
+                &self.device,
+                "parent",
+                "1:1",
+                "handle",
+                "10:",
+                "netem",
+            ];
+            band0_args.extend(params_lossy.split_whitespace());
+            self.run_tc(&band0_args)?;
+
+            // Band 1 (1:2) Initial NETEM (Handle 20:)
+            let params_lossless = self.get_netem_params(false)?;
+            let mut band1_args = vec![
+                "qdisc",
+                "add",
+                "dev",
+                &self.device,
+                "parent",
+                "1:2",
+                "handle",
+                "20:",
+                "netem",
+            ];
+            band1_args.extend(params_lossless.split_whitespace());
+            self.run_tc(&band1_args)?;
+
+            // Filters
+            let sport_str = sport.to_string();
+            let dport_str = dport.to_string();
+
+            // Filter: Sender (sport) -> Receiver (dport) => Flow 1:1
+            self.run_tc(&[
+                "filter",
+                "add",
+                "dev",
+                &self.device,
+                "protocol",
+                "ip",
+                "parent",
+                "1:0",
+                "prio",
+                "1",
+                "u32",
+                "match",
+                "ip",
+                "sport",
+                &sport_str,
+                "0xffff",
+                "match",
+                "ip",
+                "dport",
+                &dport_str,
+                "0xffff",
+                "flowid",
+                "1:1",
+            ])?;
+
+            // Filter: Receiver (sport=dport) -> Sender (dport=sport) => Flow 1:2
+            self.run_tc(&[
+                "filter",
+                "add",
+                "dev",
+                &self.device,
+                "protocol",
+                "ip",
+                "parent",
+                "1:0",
+                "prio",
+                "1",
+                "u32",
+                "match",
+                "ip",
+                "sport",
+                &dport_str,
+                "0xffff",
+                "match",
+                "ip",
+                "dport",
+                &sport_str,
+                "0xffff",
+                "flowid",
+                "1:2",
+            ])?;
+        } else {
+            // Legacy Symmetric Setup
+            let params = self.get_netem_params(true)?;
+            let mut args = vec!["qdisc", "add", "dev", &self.device, "root", "netem"];
+            args.extend(params.split_whitespace());
+            self.run_tc(&args)?;
+        }
+        Ok(())
+    }
+
+    /// Change NETEM parameters on existing qdiscs without deleting them.
+    /// This prevents packet loss of currently buffered packets.
+    pub fn apply_update(&self) -> Result<(), Box<dyn Error>> {
+        if let (Some(_), Some(_)) = (self.sender_port, self.receiver_port) {
+            // --- Asymmetric Update ---
+            // Update Band 0 (Handle 10:)
+            let params_lossy = self.get_netem_params(true)?;
+            let mut band0_args = vec![
+                "qdisc",
+                "change",
+                "dev",
+                &self.device,
+                "parent",
+                "1:1",
+                "handle",
+                "10:",
+                "netem",
+            ];
+            band0_args.extend(params_lossy.split_whitespace());
+            self.run_tc(&band0_args)?;
+
+            // Update Band 1 (Handle 20:)
+            let params_lossless = self.get_netem_params(false)?;
+            let mut band1_args = vec![
+                "qdisc",
+                "change",
+                "dev",
+                &self.device,
+                "parent",
+                "1:2",
+                "handle",
+                "20:",
+                "netem",
+            ];
+            band1_args.extend(params_lossless.split_whitespace());
+            self.run_tc(&band1_args)?;
+        } else {
+            // Legacy Update
+            let params = self.get_netem_params(true)?;
+            let mut args = vec!["qdisc", "change", "dev", &self.device, "root", "netem"];
+            args.extend(params.split_whitespace());
+            self.run_tc(&args)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct DelayConfig {
+    pub time: Duration,
 }
 
 impl Default for DelayConfig {
     fn default() -> Self {
         Self {
             time: Duration::from_millis(0),
-            jitter: Duration::from_millis(0),
-            correlation: 0.0,
-            distribution: Distribution::Normal,
         }
     }
+}
+
+#[derive(Debug)]
+pub struct LossConfig {
+    pub kind: LossKind,
 }
 
 impl Default for LossConfig {
     fn default() -> Self {
         Self {
-            kind: LossKind::Random {
-                rate: 0.0,
-                correlation: 0.0,
+            kind: LossKind::GilbertElliot {
+                p: 0.0,
+                r: 0.0,
+                h: 0.0,
+                k: 0.0,
             },
-            ecn: false,
         }
     }
 }
 
-impl Default for CorruptConfig {
-    fn default() -> Self {
-        Self {
-            rate: 0.0,
-            correlation: 0.0,
-        }
-    }
-}
-
-impl Default for DuplicateConfig {
-    fn default() -> Self {
-        Self {
-            rate: 0.0,
-            correlation: 0.0,
-        }
-    }
-}
-
-impl Default for ReorderConfig {
-    fn default() -> Self {
-        Self {
-            rate: 0.0,
-            correlation: 0.0,
-            gap: 0,
-        }
-    }
-}
-
-impl NetworkConfig {
-    pub fn apply(&self) -> Result<(), Box<dyn Error>> {
-        // Build the base command
-        let mut cmd = format!("tc qdisc replace dev {} root netem", self.device);
-
-        // Add limit
-        write!(cmd, " limit {}", self.limit)?;
-
-        // Add delay configuration
-        if self.delay.time.as_micros() > 0 {
-            write!(cmd, " delay {}us", self.delay.time.as_micros())?;
-
-            if self.delay.jitter.as_micros() > 0 {
-                write!(cmd, " {}us", self.delay.jitter.as_micros())?;
-
-                if self.delay.correlation > 0.0 {
-                    write!(cmd, " {}%", self.delay.correlation * 100.0)?;
-                }
-
-                match self.delay.distribution {
-                    Distribution::Uniform => write!(cmd, " distribution uniform")?,
-                    Distribution::Normal => write!(cmd, " distribution normal")?,
-                    Distribution::Pareto => write!(cmd, " distribution pareto")?,
-                    Distribution::ParetoNormal => write!(cmd, " distribution paretonormal")?,
-                    Distribution::File(ref path) => write!(cmd, " distribution {}", path)?,
-                }
-            }
-        }
-
-        // Add loss configuration
-        match &self.loss.kind {
-            LossKind::Random { rate, correlation } => {
-                if *rate > 0.0 {
-                    write!(cmd, " loss random {}%", rate * 100.0)?;
-                    if *correlation > 0.0 {
-                        write!(cmd, " {}%", correlation * 100.0)?;
-                    }
-                }
-            }
-            LossKind::State {
-                p13,
-                p31,
-                p32,
-                p23,
-                p14,
-            } => {
-                write!(cmd, " loss state {}", p13)?;
-                if *p31 > 0.0 {
-                    write!(cmd, " {}%", p31 * 100.0)?;
-                }
-                if *p32 > 0.0 {
-                    write!(cmd, " {}%", p32 * 100.0)?;
-                }
-                if *p23 > 0.0 {
-                    write!(cmd, " {}%", p23 * 100.0)?;
-                }
-                if *p14 > 0.0 {
-                    write!(cmd, " {}%", p14 * 100.0)?;
-                }
-            }
-            LossKind::GilbertElliot { p, r, h, k } => {
-                write!(cmd, " loss gemodel {}%", p * 100.0)?;
-                if *r > 0.0 {
-                    write!(cmd, " {}%", r * 100.0)?;
-                }
-                if *h > 0.0 {
-                    write!(cmd, " {}%", h * 100.0)?;
-                }
-                if *k > 0.0 {
-                    write!(cmd, " {}%", k * 100.0)?;
-                }
-            }
-        }
-
-        if self.loss.ecn {
-            cmd.push_str(" ecn");
-        }
-
-        // Add corrupt configuration
-        if self.corrupt.rate > 0.0 {
-            write!(cmd, " corrupt {}%", self.corrupt.rate * 100.0)?;
-            if self.corrupt.correlation > 0.0 {
-                write!(cmd, " {}%", self.corrupt.correlation * 100.0)?;
-            }
-        }
-
-        // Add duplicate configuration
-        if self.duplicate.rate > 0.0 {
-            write!(cmd, " duplicate {}%", self.duplicate.rate * 100.0)?;
-            if self.duplicate.correlation > 0.0 {
-                write!(cmd, " {}%", self.duplicate.correlation * 100.0)?;
-            }
-        }
-
-        // Add reorder configuration
-        if self.reorder.rate > 0.0 {
-            write!(cmd, " reorder {}%", self.reorder.rate * 100.0)?;
-            if self.reorder.correlation > 0.0 {
-                write!(cmd, " {}%", self.reorder.correlation * 100.0)?;
-            }
-            if self.reorder.gap > 0 {
-                write!(cmd, " gap {}", self.reorder.gap)?;
-            }
-        }
-
-        // Add rate configuration
-        if self.rate.bitrate > 0 {
-            write!(cmd, " rate {}bit", self.rate.bitrate)?;
-            if self.rate.packet_overhead != 0 {
-                write!(cmd, " {}", self.rate.packet_overhead)?;
-                if self.rate.cell_size > 0 {
-                    write!(cmd, " {}", self.rate.cell_size)?;
-                    if self.rate.cell_overhead != 0 {
-                        write!(cmd, " {}", self.rate.cell_overhead)?;
-                    }
-                }
-            }
-        }
-
-        // Add seed if specified
-        if let Some(s) = self.seed {
-            write!(cmd, " seed {}", s)?;
-        }
-        println!("Applying: `tc {}`", &cmd[3..]);
-        let cmd: Vec<&str> = cmd.split_whitespace().collect();
-        // Execute the command
-        let output = Command::new("tc").args(cmd[1..].iter()).output()?;
-
-        if !output.status.success() {
-            let error = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("Failed to apply tc configuration: {}", error).into());
-        }
-
-        Ok(())
-    }
+#[derive(Debug)]
+pub enum LossKind {
+    GilbertElliot { p: f32, r: f32, h: f32, k: f32 },
 }
 
 #[derive(Debug)]
 pub struct NetworkConfigurationScheduler {
     queue: VecDeque<NetworkConfig>,
     current_device: Option<String>,
+    initialized: bool, // Track if structure is set up
+}
+
+impl Default for NetworkConfigurationScheduler {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl NetworkConfigurationScheduler {
@@ -314,12 +303,11 @@ impl NetworkConfigurationScheduler {
         Self {
             queue: VecDeque::new(),
             current_device: None,
+            initialized: false,
         }
     }
 
-    /// Queue a new network configuration
     pub fn queue(&mut self, nc: NetworkConfig) {
-        // Store the device name if this is the first config
         match &self.current_device {
             Some(cd) => {
                 if *cd != nc.device {
@@ -328,34 +316,31 @@ impl NetworkConfigurationScheduler {
             }
             None => self.current_device = Some(nc.device.clone()),
         }
-
         self.queue.push_back(nc);
     }
 
-    /// Apply the next configuration in the queue
-    /// Returns Ok(true) if a configuration was applied
-    /// Returns Ok(false) if the queue was empty
     pub fn apply_next(&mut self) -> Result<(), Box<dyn Error>> {
         if let Some(next_config) = self.queue.pop_front() {
-            next_config.apply()?;
+            if !self.initialized {
+                // First run: Build the tree
+                next_config.apply_init()?;
+                self.initialized = true;
+            } else {
+                // Subsequent runs: Update parameters only
+                next_config.apply_update()?;
+            }
         } else {
-            panic!("network scheduler queue empty, fix this.")
+            panic!("network scheduler queue empty.")
         }
         Ok(())
     }
 
-    /// Remove the tc configuration
     pub fn cleanup(&self) -> Result<(), Box<dyn Error>> {
         match &self.current_device {
             Some(device) => {
-                let cmd = format!("tc qdisc del dev {} root", device);
-
-                let output = Command::new("sh").arg("-c").arg(&cmd).output()?;
-
-                if !output.status.success() {
-                    let error = String::from_utf8_lossy(&output.stderr);
-                    return Err(format!("Failed to cleanup tc configuration: {}", error).into());
-                }
+                let _ = Command::new("tc")
+                    .args(["qdisc", "del", "dev", device, "root"])
+                    .output();
                 Ok(())
             }
             None => Ok(()),
@@ -368,11 +353,5 @@ impl Drop for NetworkConfigurationScheduler {
         if let Err(e) = self.cleanup() {
             eprintln!("Error during cleanup: {}", e);
         }
-    }
-}
-
-impl Default for NetworkConfigurationScheduler {
-    fn default() -> Self {
-        Self::new()
     }
 }

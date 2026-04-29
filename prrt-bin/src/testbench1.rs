@@ -21,7 +21,7 @@ use udp::Sock;
 use dtls::Sock;
 
 // Configuration
-const DATARATE_GIGABITS_PER_SECOND: f64 = 2.5;
+const DATARATE_GIGABITS_PER_SECOND: f64 = 1.0;
 const PACKET_SIZE: usize = 1450;
 const TEST_INTERVAL_NS: u64 = ((PACKET_SIZE * 8) as f64 / DATARATE_GIGABITS_PER_SECOND) as u64;
 const TEST_DURATION_SECS: u64 = 10;
@@ -47,13 +47,8 @@ fn main() {
     let receiver_thread = thread::spawn(move || {
         barrier_clone.wait();
 
-        loop {
-            match receiver.receive_with_timeout(Duration::from_secs(3)) {
-                Ok(_) => {
-                    receiver_count.fetch_add(1, Ordering::Relaxed);
-                }
-                Err(_) => break,
-            }
+        while receiver.receive_with_timeout(Duration::from_secs(3)).is_ok()  {
+            receiver_count.fetch_add(1, Ordering::Relaxed);
         }
     });
 

@@ -1,11 +1,30 @@
 use libc::{c_uint, c_void, iovec, mmsghdr, msghdr};
-use std::io::Error;
+use std::io::{self, Error, Read, Write};
 use std::mem::MaybeUninit;
 use std::net::{SocketAddr, UdpSocket};
 use std::os::unix::io::AsRawFd;
 
+#[derive(Debug)]
 pub struct Sock {
     s: UdpSocket,
+}
+
+// Implement Read for Sock (delegates to UdpSocket::recv)
+impl Read for Sock {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.s.recv(buf)
+    }
+}
+
+// Implement Write for Sock (delegates to UdpSocket::send)
+impl Write for Sock {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.s.send(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 impl Sock {
@@ -18,12 +37,12 @@ impl Sock {
     }
 
     pub fn new_receiver(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
-        println!("Hello udp recv Sock");
+        //println!("Hello udp recv Sock");
         Self::new(local_addr, remote_addr)
     }
 
     pub fn new_sender(local_addr: SocketAddr, remote_addr: SocketAddr) -> Result<Self, Error> {
-        println!("Hello udp send Sock");
+        //println!("Hello udp send Sock");
         Self::new(local_addr, remote_addr)
     }
 

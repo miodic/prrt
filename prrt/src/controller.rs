@@ -5,7 +5,7 @@ pub(crate) mod util;
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU32, Ordering},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -23,7 +23,7 @@ use crate::{
     encoder::block_encoder::{CodeBlock, CodeBlockEncoder, mds::CauchyMdsBlockEncoder},
     impl_tracer,
     model::ChannelDelayModel,
-    packet::{application::ApplicationPacket, source::SourcePacket},
+    packet::{Probability32, application::ApplicationPacket, source::SourcePacket},
     sender::SourcePacketOrBlock,
     threading::spawn_thread_with_timer,
     types::{
@@ -44,9 +44,14 @@ impl_tracer!(ControllerTracing {
     controller_schedule_update_p: (u64, u16) = TRACE_BUFFER_SIZE_POLLING,
     controller_schedule_update_np: (u64, [u16; NC_LIMIT + 1]) = TRACE_BUFFER_SIZE_POLLING,
     controller_schedule_update_ri: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
+    controller_e2e_erasure_rate: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
+    controller_local_erasure_rate: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
     controller_schedule_update_expected_erasure_rate: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
-    controller_schedule_update_channel_model_error: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
     controller_schedule_update_packet_debt: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
+    controller_corrected_erasure_rate: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
+    controller_integral_error: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
+    controller_model_error: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
+    controller_basis_rate: (u64, f64) = TRACE_BUFFER_SIZE_POLLING,
 });
 
 #[derive(Debug)]
@@ -87,11 +92,11 @@ pub struct Controller {
     tracing: ControllerTracing,
     pi_control: PIControl,
     total_source_packets_sent: u64,
-    expected_erasure_rate_mass: f64,
     current_schedule_expected_erasure_rate: f64,
-    last_optimization_time: Instant,
-    sender_source_packets_received: Arc<AtomicU64>,
-    sender_delivery_count: Arc<AtomicU64>,
+    last_optimization_time: Option<Instant>,
+    sender_e2e_plr: Arc<AtomicU32>,
+    sender_channel_plr: Arc<AtomicU32>,
+    last_observation_time: Instant,
 }
 
 impl Controller {
@@ -100,15 +105,15 @@ impl Controller {
         controller_to_sender: Producer<SourcePacketOrBlock>,
         sender_seqn_store: Arc<AtomicSequenceNumberStore>,
         sender_delay_model: Arc<ChannelDelayModel>,
-        sender_source_packets_received: Arc<AtomicU64>,
-        sender_delivery_count: Arc<AtomicU64>,
+        sender_e2e_plr: Arc<AtomicU32>,
+        sender_channel_plr: Arc<AtomicU32>,
     ) -> Self {
         let schedule = Schedule::default();
         let sequence_number = SequenceNumber::default();
         Controller {
             target_plr: 0.01,
             target_delay: Duration::from_millis(500),
-            avg_source_interval: Duration::from_millis(10),
+            avg_source_interval: Duration::from_millis(1),
             last_arrival: None,
             controller_from_app,
             controller_to_sender,
@@ -124,13 +129,13 @@ impl Controller {
             sender_seqn_store,
             sender_delay_model,
             tracing: ControllerTracing::new("PRRT-controller"),
-            pi_control: PIControl::new(),
+            pi_control: PIControl::new(0.01),
             total_source_packets_sent: 0,
-            expected_erasure_rate_mass: 0.,
             current_schedule_expected_erasure_rate: 0.,
-            last_optimization_time: Instant::now(),
-            sender_source_packets_received,
-            sender_delivery_count,
+            last_optimization_time: None,
+            sender_e2e_plr,
+            sender_channel_plr,
+            last_observation_time: Instant::now(),
         }
     }
 
@@ -140,6 +145,29 @@ impl Controller {
                 ControllerMessage::Configuration((plr, delay)) => {
                     self.target_delay = delay;
                     self.target_plr = plr;
+                    // We set our initial PLR guess to ~ one magnitude worse odds.
+                    // i.e. 0.001 target -> 0.01 channel esimate.
+                    let channel_plr_guess =
+                        1.0 / (1.0 + (-((plr / (1.0 - plr)).ln() + 10.0_f64.ln())).exp());
+                    let _ = self.sender_channel_plr.compare_exchange(
+                        0,
+                        Probability32::from(channel_plr_guess).value,
+                        Ordering::SeqCst,
+                        Ordering::Relaxed,
+                    );
+                    self.pi_control = PIControl::new(plr);
+
+                    // This forces an FEC schedule.
+                    let timestats: TimeStats = TimeStats {
+                        source_interval: self.avg_source_interval,
+                        channel_interval: Duration::ZERO,
+                        rtt: delay * 2, // disables ARQ
+                        response_delay: RESPONSE_DELAY,
+                        receive_delay: RECEIVE_DELAY,
+                        packet_loss_detection_delay: Duration::from_millis(1),
+                        target_delay: self.target_delay,
+                    };
+                    self.search(channel_plr_guess, &timestats, 1024);
                 }
                 ControllerMessage::Buffer((payload, app_send_time)) => {
                     let now = Instant::now();
@@ -177,7 +205,6 @@ impl Controller {
                         });
                     self.sequence_number = self.sequence_number.wrapping_add(1);
                     self.total_source_packets_sent += 1;
-                    self.expected_erasure_rate_mass += self.current_schedule_expected_erasure_rate;
 
                     // 3. manage the current block
                     if self.schedule.k > 0 && self.schedule.n > self.schedule.k {
@@ -217,6 +244,28 @@ impl Controller {
                 }
             }
         }
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_observation_time);
+        if dt >= Duration::from_millis(10) {
+            self.last_observation_time = now;
+            let channel_erasure_rate: f64 = Probability32 {
+                value: self.sender_channel_plr.load(Ordering::Relaxed),
+            }
+            .into();
+
+            let pps_estimate = if self.avg_source_interval.as_micros() > 0 {
+                1.0 / self.avg_source_interval.as_secs_f64()
+            } else {
+                30.0
+            };
+
+            let local_erasure_rate =
+                self.pi_control
+                    .update_observer(channel_erasure_rate, pps_estimate, dt);
+            self.tracing
+                .controller_local_erasure_rate
+                .record((ProtocolTime::now_raw_nanos(), local_erasure_rate));
+        }
 
         // If any of the channels is abandoned, terminate the socket.
         if self.controller_from_app.is_abandoned() || self.controller_to_sender.is_abandoned() {
@@ -255,63 +304,74 @@ impl Controller {
         // Rate limit optimization, Effects should be able to manifest before applying another change.
         let rtt = self.sender_delay_model.rtt();
         let now = Instant::now();
-        if now.duration_since(self.last_optimization_time) < rtt * NC_LIMIT as u32 {
-            return;
+
+        // Skip initial controler optimization to let the channel stabilize
+        match self.last_optimization_time {
+            Some(previous_optimization) => {
+                if now.duration_since(previous_optimization) < rtt * 2_u32 {
+                    return;
+                } else {
+                    self.last_optimization_time = Some(now);
+                }
+            }
+            None => {
+                self.last_optimization_time = Some(now);
+                return;
+            }
         }
-        self.last_optimization_time = now;
 
-        let source_interval_secs = self.avg_source_interval.as_secs_f64().max(1e-9);
-
-        // TODO: Maybe move the actual search into a separate thread? only worth if search takes longer than a protocol tick.
-        // E2E erasure rate
-        let e2e_delay_window = rtt.mul_f64(0.5) + self.target_delay;
-        let e2e_packets_in_flight = e2e_delay_window.as_secs_f64() / source_interval_secs;
-
-        let e2e_expected = (self.total_source_packets_sent as f64 - e2e_packets_in_flight).max(1.0);
-        let e2e_delivered = self.sender_delivery_count.load(Ordering::Relaxed) as f64;
-
-        let e2e_erasure_rate = (e2e_expected - e2e_delivered).max(0.0) / e2e_expected;
-
-        // Channel erasure rate
-        let channel_delay_window = rtt;
-        let channel_packets_in_flight = channel_delay_window.as_secs_f64() / source_interval_secs;
-
-        let channel_expected_total =
-            (self.total_source_packets_sent as f64 - channel_packets_in_flight).max(1.0);
-        let channel_received_total =
-            self.sender_source_packets_received.load(Ordering::Relaxed) as f64;
+        let e2e_erasure_rate: f64 = Probability32 {
+            value: self.sender_e2e_plr.load(Ordering::Relaxed),
+        }
+        .into();
 
         // Others
         let max_kp = 1024; // TODO: coding thread needs to control this, likely as an atomic variable.
-
         let timestats: TimeStats = TimeStats {
             source_interval: self.avg_source_interval,
             channel_interval: Duration::ZERO, //TODO: for now
             rtt,
             response_delay: RESPONSE_DELAY,
             receive_delay: RECEIVE_DELAY,
-            packet_loss_detection_delay: rtt.mul_f64(PACKET_LOSS_DETECTION_RTT_FACTOR),
+            packet_loss_detection_delay: rtt.mul_f64(PACKET_LOSS_DETECTION_RTT_FACTOR) - rtt,
             target_delay: self.target_delay,
         };
 
-        let (corrected_erasure_rate, channel_model_error, packet_debt) =
-            match self.pi_control.get_corrected_erasure_rate(
-                e2e_erasure_rate,
-                self.target_plr,
-                self.total_source_packets_sent,
-                self.expected_erasure_rate_mass,
-                channel_expected_total,
-                channel_received_total,
-            ) {
-                Ok(cer) => cer,
-                Err(_) => {
-                    println!("FATAL: Channel no longer controllable.");
-                    return;
-                }
-            };
+        match self.pi_control.compute_control_action(
+            e2e_erasure_rate,
+            self.target_plr,
+            self.total_source_packets_sent,
+        ) {
+            Ok((corrected_erasure_rate, packet_debt, integral_error, basis_rate)) => {
+                self.search(corrected_erasure_rate, &timestats, max_kp);
 
+                self.tracing
+                    .controller_schedule_update_packet_debt
+                    .record((ProtocolTime::now_raw_nanos(), packet_debt));
+                self.tracing
+                    .controller_e2e_erasure_rate
+                    .record((ProtocolTime::now_raw_nanos(), e2e_erasure_rate));
+                self.tracing
+                    .controller_corrected_erasure_rate
+                    .record((ProtocolTime::now_raw_nanos(), corrected_erasure_rate));
+                self.tracing
+                    .controller_integral_error
+                    .record((ProtocolTime::now_raw_nanos(), integral_error));
+                self.tracing
+                    .controller_basis_rate
+                    .record((ProtocolTime::now_raw_nanos(), basis_rate));
+            }
+            Err(_) => {
+                eprintln!("FATAL: Channel no longer controllable.");
+                #[allow(clippy::needless_return)]
+                return;
+            }
+        };
+    }
+
+    fn search(&mut self, corrected_erasure_rate: f64, timestats: &TimeStats, max_kp: u16) {
         if let Some((k, p, np, ri, expected_erasure_rate)) =
-            incremental_search(corrected_erasure_rate, self.target_plr, &timestats, max_kp)
+            incremental_search(corrected_erasure_rate, self.target_plr, timestats, max_kp)
         {
             self.schedule.k = k;
             self.schedule.n = k + p;
@@ -332,17 +392,6 @@ impl Controller {
             self.tracing
                 .controller_schedule_update_expected_erasure_rate
                 .record((ProtocolTime::now_raw_nanos(), expected_erasure_rate));
-            self.tracing
-                .controller_schedule_update_channel_model_error
-                .record((ProtocolTime::now_raw_nanos(), channel_model_error));
-            self.tracing
-                .controller_schedule_update_packet_debt
-                .record((ProtocolTime::now_raw_nanos(), packet_debt));
-            println!(
-                "INFO: new schedule is k={k:3}, p={p:3}, np={np:?}, ri={ri:.5}, corr_er={corrected_erasure_rate:.5}, che={channel_model_error:.5}, debt={packet_debt}"
-            )
-        } else {
-            println!("ERROR: NO VALID SCHEDULE FOUND!")
         }
     }
 }

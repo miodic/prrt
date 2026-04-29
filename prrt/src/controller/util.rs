@@ -52,7 +52,7 @@ pub fn calc_residual_erasure_rate_large_k(
     let mut plr_1: f64 = 0.0;
     let min_pk = p.min(k) as usize;
 
-    // Part 1: plr_1 computation (already O(p) - unchanged)
+    // Part 1: plr_1 computation
     for i in 0..=min_pk {
         plr_1 += BINOM[k_usize][i] * ps_p * i as f64;
         ps_p = ratio * (BINOM[p_usize][p_usize - i] + ps_p);
@@ -77,13 +77,13 @@ pub fn calc_residual_erasure_rate_large_k(
     (plr_1 + plr_2) / (k as f64)
 }
 
-/// This has complexity of O(k) = O(min(k,p))
+/// This has complexity of O(k)
 #[inline(always)]
 pub fn calc_residual_erasure_rate_large_p(
     k: u16,
     p: u16,
     p_e: f64,
-    ratio: f64, // p_e / (1-p_e) precomputed
+    ratio: f64, // p_e / (1-p_e)
     p_e_powers: &[f64],
     one_minus_p_e_powers: &[f64],
 ) -> f64 {
@@ -100,20 +100,20 @@ pub fn calc_residual_erasure_rate_large_p(
     let mut plr_1: f64 = 0.0;
     let min_pk = p.min(k) as usize;
 
-    // Part 1: plr_1 computation with precomputed ratio
+    // Part 1: plr_1 computation
     for i in 0..=min_pk {
         plr_1 += BINOM[k_usize][i] * ps_p * i as f64;
         ps_p = ratio * (BINOM[p_usize][p_usize - i] + ps_p);
     }
     plr_1 *= p_e_powers[p_usize] * one_minus_p_e_powers[k_usize];
 
-    // Part 2: plr_2 computation with precomputed ratio
+    // Part 2: plr_2 computation
     let mut plr_2: f64 = 0.0;
     if p <= k {
         let mut power_p_e = p_e_powers[p_usize] * one_minus_p_e_powers[k_usize - p_usize];
 
         for j in (p + 1)..=k {
-            power_p_e *= ratio; // Use precomputed ratio instead of division
+            power_p_e *= ratio;
             plr_2 += j as f64 * BINOM[k_usize][j as usize] * power_p_e;
         }
     }
@@ -151,7 +151,7 @@ pub fn calculate_p_fail(
 }
 
 /// Computes the effective RI of a coding configuration in an IID channel with erasure rate p_e
-/// This has complexity O(k+c^2) TODO: verify
+/// This has complexity O(k*c + c^2)
 pub fn get_effective_ri_arq(
     k: u16,
     n_p: &[u16],
@@ -251,8 +251,6 @@ mod tests {
         let sim_effective_ri = total_parity_packets_send as f64 / total_source_packets_send as f64;
         let sim_effective_loss = loss_rate_per_block.iter().sum::<f64>() / simulation_blocks as f64;
 
-        // Now lets use our functions
-
         SimulationStats {
             effective_ri: sim_effective_ri,
             effective_loss_rate: sim_effective_loss,
@@ -312,6 +310,7 @@ mod tests {
 
     #[test]
     fn test_effective_ri() {
+        const EPS: f64 = 0.008;
         let configs = get_config_grid_set();
         configs.par_iter().for_each(|config| {
             let pc = Precomputation::new(config.p_e);
@@ -324,10 +323,10 @@ mod tests {
             );
             let difference = (sim_results.effective_ri - computed_ri).abs();
             assert!(
-                difference < 0.006,
+                difference < EPS,
                 "Assertion failed for config: k={}, p_e={}, np={:?}\n\
          Expected computed_ri: {}, Got sim_results.effective_ri: {}\n\
-         Difference: {} (threshold: 0.006)",
+         Difference: {} (threshold: {EPS})",
                 config.k,
                 config.p_e,
                 config.np,

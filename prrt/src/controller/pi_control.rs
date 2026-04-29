@@ -1,115 +1,154 @@
+use std::time::Duration;
+
+use crate::constants::{RX_MIN_PACKETS, RX_MIN_WINDOW_DURATION_SEC, RX_WINDOW_CAPACITY};
+
 pub(crate) struct PIControl {
-    // Packet Debt
-    proportional_gain: f64,
-    integral_gain: f64,
-    integral_error: f64,
-
-    // Model Bias
-    model_bias_gain: f64,
-    model_bias_integral: f64,
-
-    // local channel erasure rate
-    channel_erasure_rate_ema: f64,
-    last_channel_expected: f64,
-    last_channel_received: f64,
-    ema_alpha: f64,
+    // basis
+    long_term_erasure_rate: f64,
+    // I
+    packet_debt_integral: f64,
+    integral_force_min: f64,
+    integral_force_max: f64,
+    reference_i_saturation: f64,
+    // II
+    packet_debt_double_integral: f64,
+    double_integral_force_min: f64,
+    double_integral_force_max: f64,
+    double_integral_acc_min: f64,
+    double_integral_acc_max: f64,
+    computed_double_integral_gain: f64,
 }
 
 impl PIControl {
-    pub fn new() -> Self {
+    pub fn new(target_erasure_rate: f64) -> Self {
+        // I-Term Constraints
+        let i_force_min: f64 = -0.5;
+        let i_force_max: f64 = 3.0;
+
+        let ii_force_min: f64 = -0.5;
+        let ii_force_max: f64 = 1.0;
+        let ii_acc_min: f64 = -50_000.0;
+        let ii_acc_max: f64 = 100_000.0;
+
+        let ii_gain: f64 =
+            ii_force_max.abs().max(ii_force_min.abs()) / ii_acc_max.abs().max(ii_acc_min.abs());
+
+        // at loss 0.01, we want max I gain at I_SATURATION_BASELINE packet debt.
+        const I_SATURATION_BASELINE: f64 = 100.0;
+
+        // Initial estimate is 10x odds of target erasure rate
+        let long_term_erasure_rate =
+            (10.0 * target_erasure_rate) / (1.0 + 9.0 * target_erasure_rate);
+
         Self {
-            proportional_gain: 0.0005,
-            integral_gain: 0.00001,
-            integral_error: 0.0,
+            long_term_erasure_rate: long_term_erasure_rate.min(0.95),
 
-            model_bias_gain: 0.005,
-            model_bias_integral: 0.0,
+            packet_debt_integral: 0.0,
+            integral_force_min: i_force_min,
+            integral_force_max: i_force_max,
+            reference_i_saturation: I_SATURATION_BASELINE,
 
-            channel_erasure_rate_ema: 0.0,
-            last_channel_expected: 0.0,
-            last_channel_received: 0.0,
-            ema_alpha: 0.6, // fairly aggressive
+            packet_debt_double_integral: 0.0,
+            double_integral_force_min: ii_force_min,
+            double_integral_force_max: ii_force_max,
+            double_integral_acc_min: ii_acc_min,
+            double_integral_acc_max: ii_acc_max,
+            computed_double_integral_gain: ii_gain,
         }
     }
 
-    pub fn get_corrected_erasure_rate(
+    pub fn update_observer(
+        &mut self,
+        channel_erasure_rate: f64,
+        pps_estimate: f64,
+        dt: Duration,
+    ) -> f64 {
+        let base_alpha = self.long_term_erasure_rate;
+
+        // 1. RX window
+        let ideal_packets = pps_estimate * RX_MIN_WINDOW_DURATION_SEC;
+        let actual_window_packets =  ideal_packets.clamp(RX_MIN_PACKETS, RX_WINDOW_CAPACITY);
+        let receiver_window_duration = actual_window_packets / pps_estimate.max(1.0);
+
+        // 2. time coverage
+        let dt_secs = dt.as_secs_f64();
+        let time_coverage_ratio = dt_secs / receiver_window_duration;
+
+        // 3. confidence
+        let effective_dt_for_packets = dt_secs.min(receiver_window_duration);
+        let estimated_packets_in_window = pps_estimate * effective_dt_for_packets;
+        let packet_confidence_ratio = estimated_packets_in_window / RX_MIN_PACKETS;
+
+        // 4. dynamic alpha based on coverage + confidence
+        let combined_mass = time_coverage_ratio * packet_confidence_ratio;
+        let mass_adjusted_alpha = base_alpha * combined_mass * 0.95;
+        let final_alpha = mass_adjusted_alpha.clamp(1e-10, 0.6);
+
+        // 5. EMA with final_alpha
+        self.long_term_erasure_rate = self.long_term_erasure_rate
+            + final_alpha * (channel_erasure_rate - self.long_term_erasure_rate);
+
+        self.long_term_erasure_rate
+    }
+
+    pub fn compute_control_action(
         &mut self,
         e2e_erasure_rate: f64,
         target_erasure_rate: f64,
         total_source_packets_sent: u64,
-        expected_erasure_rate_mass: f64,
-        channel_expected_total: f64,
-        channel_received_total: f64,
-    ) -> Result<(f64, f64, f64), ()> {
-        self.update_local_channel_erasure_rate(channel_expected_total, channel_received_total);
-        // Returns (Corrected Rate, Model Error)
-        // 1. Define Target and constants
-        const TARGET_DEBT: f64 = 0.0;
-        const MIN_DEBT: f64 = -2000. + TARGET_DEBT;
-        const MAX_DEBT: f64 = 2000. + TARGET_DEBT;
-        const MAX_BIAS_LOGIT: f64 = 3.0;
+    ) -> Result<(f64, f64, f64, f64), ()> {
+        let basis_rate = self.long_term_erasure_rate;
+        let safe_basis = basis_rate.clamp(1e-10, 0.95);
+        let basis_logit = (safe_basis / (1.0 - safe_basis)).ln();
 
-        // 1. Account for model error.
-        let expected_erasure_rate: f64 =
-            expected_erasure_rate_mass / total_source_packets_sent.max(1) as f64;
+        // 1. Dynamic I gain, higher erasure rates cause much higher debt -> require reduced gain.
+        const REF_RATE: f64 = 0.01; // 1% loss is our anchor point
+        let saturation_scaler = (basis_rate / REF_RATE).max(0.1);
+        let dynamic_saturation = self.reference_i_saturation * saturation_scaler;
+        let dynamic_i_gain = self
+            .integral_force_max
+            .abs()
+            .max(self.integral_force_min.abs())
+            / dynamic_saturation;
 
-        let channel_model_error = e2e_erasure_rate - expected_erasure_rate;
+        // 2. Compute I term (Packet Debt)
+        const WARMUP_PACKETS: f64 = 500.0;
+        let reliability_weight =
+            (total_source_packets_sent as f64 / WARMUP_PACKETS).clamp(0.0, 1.0);
 
-        self.model_bias_integral += channel_model_error;
-
-        let max_integral = MAX_BIAS_LOGIT / self.model_bias_gain;
-        self.model_bias_integral = self.model_bias_integral.clamp(-max_integral, max_integral);
-
-        let bias_correction_logit = self.model_bias_gain * self.model_bias_integral;
-
-        // 2. Control based on model debt
-        let current_packet_debt =
+        let current_debt =
             total_source_packets_sent as f64 * (e2e_erasure_rate - target_erasure_rate);
 
-        let debt_error = current_packet_debt - TARGET_DEBT;
+        self.packet_debt_integral = current_debt * reliability_weight;
 
-        self.integral_error += debt_error;
+        let i_force = self.packet_debt_integral * dynamic_i_gain;
+        let i_force_clamped = i_force.clamp(self.integral_force_min, self.integral_force_max);
 
-        // decide what to do when integral error exceeds a threshold
-        // TODO: define and use "system is controllable"
-        //self.integral_error = self.integral_error.max(MIN_DEBT);
-        if self.integral_error > MAX_DEBT {
-            //println!("INFO: Uncontrollable Warning");
-            //return Err(());
-        }
+        // 3. compute II term (accumulated packet debt)
+        self.packet_debt_double_integral += self.packet_debt_integral;
 
-        let debt_adjustment_logit: f64 =
-            (self.proportional_gain * debt_error) + (self.integral_gain * self.integral_error);
+        self.packet_debt_double_integral = self
+            .packet_debt_double_integral
+            .clamp(self.double_integral_acc_min, self.double_integral_acc_max);
 
-        // 6. Apply
-        let clamped_local_rate = self.channel_erasure_rate_ema.clamp(1e-9, 1.0 - 1e-9);
-        let local_logit: f64 = (clamped_local_rate / (1.0 - clamped_local_rate)).ln();
+        let ii_force = self.packet_debt_double_integral * self.computed_double_integral_gain;
+        let ii_force_clamped = ii_force.clamp(
+            self.double_integral_force_min,
+            self.double_integral_force_max,
+        );
 
-        // Summation: Base + Model Bias + Short-term Debt Adjustment
-        let new_logit: f64 = local_logit + bias_correction_logit + debt_adjustment_logit;
+        // 4. Apply correction
+        let final_logit = basis_logit + i_force_clamped + ii_force_clamped;
 
-        let corrected_rate: f64 = 1.0 / (1.0 + (-new_logit).exp());
+        // 5. convert back to probability (sigmoid)
+        let compensated_rate = 1.0 / (1.0 + (-final_logit).exp());
+        let safe_rate = compensated_rate.clamp(1e-10, 0.95);
 
-        Ok((corrected_rate, channel_model_error, current_packet_debt))
-    }
-
-    // simple EMA
-    fn update_local_channel_erasure_rate(
-        &mut self,
-        channel_expected_total: f64,
-        channel_received_total: f64,
-    ) {
-        let delta_expected = (channel_expected_total - self.last_channel_expected).max(0.0);
-        let delta_received = (channel_received_total - self.last_channel_received).max(0.0);
-
-        self.last_channel_expected = channel_expected_total;
-        self.last_channel_received = channel_received_total;
-
-        if delta_expected > 1e-9 {
-            let instantaneous_loss = (delta_expected - delta_received).max(0.0) / delta_expected;
-
-            self.channel_erasure_rate_ema = (1.0 - self.ema_alpha) * self.channel_erasure_rate_ema
-                + self.ema_alpha * instantaneous_loss;
-        }
+        Ok((
+            safe_rate,
+            self.packet_debt_integral,
+            self.packet_debt_double_integral,
+            basis_rate,
+        ))
     }
 }

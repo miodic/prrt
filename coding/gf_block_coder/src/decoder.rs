@@ -82,6 +82,7 @@ impl BlockDecoder {
     /// Decode should only be called when insert returned true.
     /// decodes and reconstructs the `k` received packets.
     /// TODO: figure out if we really want to return a Result here.
+    #[allow(clippy::needless_range_loop)]
     pub fn decode(mut self) -> Result<Vec<Vec<u8>>, ()> {
         debug_assert_ne!(self.packets.len(), 0);
         if !self.filled() {
@@ -146,7 +147,7 @@ impl BlockDecoder {
             }
         }
 
-        #[allow(clippy::needless_range_loop)]
+        
         if cfg!(debug_assertions) {
             for i in 0..self.k {
                 debug_assert_eq!(decoder_matrix[i][i], 1);

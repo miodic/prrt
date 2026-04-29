@@ -34,13 +34,17 @@ prrt = { path = "../prrt", default-features = false, optional = true, features =
 udp = { path = "../u-sockets/udp", optional = true }
 dtls = { path = "../u-sockets/dtls", optional = true }
 lltc = { path = "../lltc" }
-
+caps = "0.5.6"
 
 [features]
 default = ["prrt-udp"]
 
-native = []                         # dont use directly, meta feature for required-features.
-udp = ["dep:udp", "native"]
-dtls = ["dep:dtls", "native"]
+
+native = [] # dont use directly, meta feature for required-features.
+# udp = ["dep:udp", "native"] broken for now
+# dtls = ["dep:dtls", "native"] broken for now
 prrt-udp = ["prrt/udp", "native"]
 prrt-dtls = ["prrt/dtls", "native"]
+
+# create and dump prrt traces WARNING: this requires lots of memory!
+tracing = ["prrt/tracing"]
