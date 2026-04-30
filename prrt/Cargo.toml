@@ -3,9 +3,8 @@ name = "prrt"
 version = "0.1.0"
 edition = "2024"
 description = "Rust reference implementation of the Predictably Reliable Real-time Transport (PRRT) protocol."
-
 license = "MIT"
-
+repository = "https://github.com/miodic/prrt"
 readme = "README.md"
 rust-version = "1.88"
 

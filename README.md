@@ -1,4 +1,4 @@
-# prrt-rs Workspace
+# prrt Workspace
 
 Check out `prrt/README.md` for more detailed information about the core PRRT library implementation.
 

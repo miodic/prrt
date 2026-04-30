@@ -39,7 +39,7 @@ impl Default for NetworkConfig {
 impl NetworkConfig {
     /// Helper to execute TC commands
     fn run_tc(&self, args: &[&str]) -> Result<(), Box<dyn Error>> {
-        let output = Command::new("tc").args(args).output()?;
+        let output = Command::new("/sbin/tc").args(args).output()?;
         if !output.status.success() {
             let error = String::from_utf8_lossy(&output.stderr);
             // Ignore benign errors during setup/teardown if acceptable
@@ -336,7 +336,7 @@ impl NetworkConfigurationScheduler {
     pub fn cleanup(&self) -> Result<(), Box<dyn Error>> {
         match &self.current_device {
             Some(device) => {
-                let _ = Command::new("tc")
+                let _ = Command::new("/sbin/tc")
                     .args(["qdisc", "del", "dev", device, "root"])
                     .output();
                 Ok(())
