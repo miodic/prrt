@@ -61,16 +61,14 @@ impl NetworkConfig {
         if include_loss {
             match &self.loss.kind {
                 LossKind::GilbertElliot { p, r, h, k } => {
-                    write!(params, " loss gemodel {}%", p * 100.0)?;
-                    if *r > 0.0 {
-                        write!(params, " {}%", r * 100.0)?;
-                    }
-                    if *h > 0.0 {
-                        write!(params, " {}%", h * 100.0)?;
-                    }
-                    if *k > 0.0 {
-                        write!(params, " {}%", k * 100.0)?;
-                    }
+                    write!(
+                        params,
+                        " loss gemodel {}% {}% {}% {}%",
+                        p * 100.0,
+                        r * 100.0,
+                        (1.0 - h) * 100.0,
+                        (1.0 - k) * 100.0
+                    )?;
                 }
             }
         }

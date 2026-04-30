@@ -60,3 +60,10 @@ Every thread has a set of events, which will be written into pre-allocated buffe
 The buffer sizes can be controlled in `src/constants.rs` by modifying `TRACE_DURATION`, which currently defaults to 240 seconds, requiring ~14GB of memory.  
 Once the buffers are full, new data will be dropped.  
 The data is transfered from the protocol threads to the main thread when joining, and then written to disk to either where the environment variable `PRRT_TRACE_DIR` points to or to `traces/` by default.
+
+
+## Environment variables
+```bash
+# Tell PRRT where to serialize traces to. requires `--features tracing` to be active
+export PRRT_TRACE_DIR="traces"
+```

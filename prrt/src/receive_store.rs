@@ -293,8 +293,8 @@ impl Decoder {
     }
 
     pub fn run(mut self, terminate: Arc<AtomicBool>) -> JoinHandle<ReceiveStoreTracing> {
-        spawn_thread_with_timer("PRRT-decoder", PRRT_TICK_DURATION, move |timer| {
-            // Main polling loop - controlled by Decoder
+        spawn_thread_with_timer("PRRT-receive_store", PRRT_TICK_DURATION, move |timer| {
+            // Main polling loop - controlled by Receive store
             loop {
                 // Wait for next tick
                 let _count = timer.read();
