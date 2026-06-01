@@ -1,0 +1,35 @@
+[package]
+name = "prrt-linux"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dtls = { path = "../u-sockets/dtls", optional = true }
+prrt-core = { path = "../prrt-core" }
+udp = { path = "../u-sockets/udp" }
+
+io-uring = { version = "0.7.12", optional = true }
+libc = "0.2"
+rtrb = "0.3.2"
+thread-priority = "2.1.0"
+timerfd = "1.6.0"
+
+[features]
+default = ["profile-default", "thread-priority", "tracing"]
+
+dtls = ["dep:dtls"]
+io_uring = ["dep:io-uring"]
+io_uring_sqpoll = ["io_uring"]
+
+tracing = []
+
+thread-pinning = []
+thread-priority = []
+
+profile-default = ["prrt-core/profile-default"]
+profile-extreme-delay = ["prrt-core/profile-extreme-delay"]
+profile-extreme-throughput = ["prrt-core/profile-extreme-throughput"]
+profile-multimedia = ["prrt-core/profile-multimedia"]
+profile-throughput = ["prrt-core/profile-throughput"]
+# PRRT Profiles forwarded to prrt-core
+profile-tiny = ["prrt-core/profile-tiny"]

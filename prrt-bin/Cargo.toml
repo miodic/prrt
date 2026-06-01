@@ -2,27 +2,32 @@
 name = "prrt-bin"
 version = "0.1.0"
 edition = "2024"
-default-run = "main"
+default-run = "main_linux"
 
 [[bin]]
 name = "main"
 path = "src/main.rs"
-required-features = ["native"]
+required-features = ["native", "prrt-udp"]
+
+[[bin]]
+name = "main_linux"
+path = "src/main_linux.rs"
+required-features = ["native", "prrt-linux-udp"]
 
 [[bin]]
 name = "testbench1"
 path = "src/testbench1.rs"
-required-features = ["native"]
+required-features = ["native", "prrt-udp"]
 
 [[bin]]
 name = "sender"
 path = "src/sender.rs"
-required-features = ["native"]
+required-features = ["native", "prrt-udp"]
 
 [[bin]]
 name = "receiver"
 path = "src/receiver.rs"
-required-features = ["native"]
+required-features = ["native", "prrt-udp"]
 
 
 [dependencies]
@@ -31,13 +36,14 @@ prrt = { path = "../prrt", default-features = false, optional = true, features =
     "seq24",
     "thread-priority",
 ] }
+prrt-linux ={ path = "../prrt-linux", optional = true}
 udp = { path = "../u-sockets/udp", optional = true }
 dtls = { path = "../u-sockets/dtls", optional = true }
 lltc = { path = "../lltc" }
 caps = "0.5.6"
 
 [features]
-default = ["prrt-udp"]
+default = ["prrt-linux-udp", "native"]
 
 
 native = [] # dont use directly, meta feature for required-features.
@@ -45,6 +51,7 @@ native = [] # dont use directly, meta feature for required-features.
 # dtls = ["dep:dtls", "native"] broken for now
 prrt-udp = ["prrt/udp", "native"]
 prrt-dtls = ["prrt/dtls", "native"]
+prrt-linux-udp = ["dep:prrt-linux"]
 
 # create and dump prrt traces WARNING: this requires lots of memory!
 tracing = ["prrt/tracing"]

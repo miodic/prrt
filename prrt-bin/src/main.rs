@@ -37,9 +37,9 @@ fn main() {
     let target_plr = 1e-5;
 
     let _base_message = "Hello PRRT!";
-    let messages: usize = 10000;
+    let messages: usize = 1000;
 
-    let inter_packet_delay = Duration::from_millis(1);
+    let inter_packet_delay = Duration::from_millis(10);
     let mut tc_scheduler = create_tc_scheduler();
 
     // Define barrier for thread synchronization

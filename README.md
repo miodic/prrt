@@ -42,6 +42,10 @@ If your system does not support this, you must reduce the `TRACE_DURATION` in `p
 ### How to run the binaries:
 They are contained in prrt-bin
 ```bash
+cargo build --bin main_linux --release; sudo setcap 'cap_net_admin,cap_sys_nice=eip' ./target/release/main_linux; ./target/release/main_linux
+```
+
+```bash
 # UDP, note features are for the main binary, it defines its own prrt features in `Cargo.toml`
 cargo build --bin main --release --no-default-features --features=prrt-udp; sudo setcap 'cap_net_admin,cap_sys_nice=eip' ./target/release/main; ./target/release/main
 # DTLS, note features are for the main binary, it defines its own prrt features in `Cargo.toml`
